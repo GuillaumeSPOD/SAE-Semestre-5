@@ -79,10 +79,10 @@ Jeu de rythme a 5 colonnes, niveaux generes depuis des fichiers audio. Solo et m
 
 | Fichier | Contenu |
 |---|---|
-| `network/protocol.py` | Encodage/decodage : 4 octets de taille puis JSON. Types : `HELLO`, `WELCOME`, `LEVEL`, `READY`, `START`, `SCORE`, `FINISH`, `LEAVE`. Limite de taille maximale d'un message. Validation des champs. |
+| `network/protocol.py` | Encodage/decodage TCP : 4 octets de taille puis JSON. Types : `HELLO`, `WELCOME`, `LEVEL`, `PLAYERS`, `READY`, `START`, `SCORE`, `FINISH`, `RESULTS`, `LEAVE`, `ERROR`. Limite de 8 Mio par message. |
 | `network/discovery.py` | Cote host : repond aux broadcasts UDP avec nom de partie, IP, port. Cote client : envoie un broadcast, collecte les reponses pendant quelques secondes. |
-| `network/host.py` | Serveur asyncio TCP : accepte les clients, diffuse `WELCOME`, `LEVEL`, `START`, relaie `SCORE` et `FINISH`, detecte les deconnexions. |
-| `network/client.py` | Client asyncio : connexion, `HELLO`, reception du niveau, verification du fichier audio local par hash, envoi de `READY`, `SCORE`, `FINISH`. |
+| `network/host.py` | Serveur asyncio TCP : `GameHost(level).start()` partage le niveau complet, gere `READY` et `START`, relaie les scores instantanes, puis envoie le classement `RESULTS`. Les evenements sont disponibles via `host.events`. |
+| `network/client.py` | Client asyncio : `GameClient().connect(ip, pseudo, port)` recoit et valide le niveau. `ready()`, `send_score(...)` et `finish(...)` envoient l'etat; les mises a jour sont lues dans `client.events`. |
 | `network/bridge.py` | Pont entre le thread reseau (asyncio) et pygame : deux `queue.Queue` (evenements entrants, commandes sortantes). Lance et arrete le thread reseau. |
 
 ## utils/
@@ -91,7 +91,13 @@ Jeu de rythme a 5 colonnes, niveaux generes depuis des fichiers audio. Solo et m
 |---|---|
 | `utils/hashing.py` | `sha256_file(path)` par blocs. `find_song_file(hash)` : cherche dans `songs/` le fichier correspondant (cache en BDD). |
 | `utils/jobs.py` | `Job` : execute une fonction longue dans un thread, expose progression (0 a 1), etat, resultat, erreur. Consulte par les scenes a chaque frame. |
-| `utils/validation.py` | `validate_level(level)` : version connue, colonnes dans [0, 4], notes triees, temps dans [0, duration_ms], `hold_ms >= 0`, ecart minimum par colonne superieur a la fenetre good, pas de chevauchement de notes longues, nombre de notes plafonne. Leve une exception explicite. |
+| `utils/validation.py` | `validate_level(level)` : valide les metadonnees, hash, notes triees, bornes temporelles, colonnes et durees avant usage ou reception reseau. Leve une exception explicite. |
+
+### Flux multijoueur LAN
+
+L'hote ecoute en TCP sur `0.0.0.0:50000`. Les joueurs se connectent a l'adresse IP LAN de l'hote. Le client recoit le niveau complet (metadonnees et notes) puis doit verifier localement que le fichier audio correspondant a `audio_hash` est disponible avant d'appeler `ready()`. Le fichier audio lui-meme n'est pas transmis. Les deux machines doivent donc avoir le meme fichier audio importe.
+
+Pendant la partie, le client envoie `send_score(score, accuracy, max_combo)` a chaque mise a jour souhaitee. L'hote relaie ces valeurs avec l'identite du joueur; le score final est transmis par `finish(...)`. L'hote peut egalement publier son propre score avec `update_host_score(...)` et `finish_host(...)`. Le classement arrive dans un evenement `RESULTS` quand tous les clients encore connectes ont fini.
 
 ## tests/
 

@@ -1,0 +1,273 @@
+"""Authoritative LAN host: distributes a level and relays player scores."""
+
+import asyncio
+import logging
+import uuid
+from dataclasses import dataclass, field
+from typing import Any
+
+from config import TCP_PORT
+from network.protocol import encode_message, read_message
+from utils.validation import validate_level
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass
+class _Peer:
+    player_id: str
+    name: str
+    reader: asyncio.StreamReader
+    writer: asyncio.StreamWriter
+    send_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    ready: bool = False
+    finished: bool = False
+    score: dict[str, int | float] | None = None
+
+
+class GameHost:
+    """Host a game; ``events`` contains player and score updates for the UI."""
+
+    def __init__(
+        self,
+        level: dict[str, Any],
+        host: str = "0.0.0.0",
+        port: int = TCP_PORT,
+        room_name: str = "BeatTaker",
+        host_name: str = "Hote",
+    ) -> None:
+        validate_level(level)
+        self.level = level
+        self.host = host
+        self.port = port
+        self.room_name = room_name
+        self.host_name = host_name
+        self.events: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+        self._server: asyncio.Server | None = None
+        self._peers: dict[str, _Peer] = {}
+        self._host_score: dict[str, int | float] | None = None
+        self._host_finished = False
+        self._results_sent = False
+        self._game_started = False
+
+    @property
+    def players(self) -> list[dict[str, Any]]:
+        players = [{
+            "player_id": "host",
+            "name": self.host_name,
+            "ready": True,
+            "finished": self._host_finished,
+            "score": self._host_score,
+        }]
+        players.extend({
+            "player_id": peer.player_id,
+            "name": peer.name,
+            "ready": peer.ready,
+            "finished": peer.finished,
+            "score": peer.score,
+        } for peer in self._peers.values())
+        return players
+
+    async def start(self) -> None:
+        if self._server is not None:
+            raise RuntimeError("Le serveur est deja demarre.")
+        self._server = await asyncio.start_server(
+            self._handle_connection, self.host, self.port
+        )
+        self.port = int(self._server.sockets[0].getsockname()[1])
+
+    async def close(self) -> None:
+        if self._server is not None:
+            self._server.close()
+            await self._server.wait_closed()
+            self._server = None
+        peers = list(self._peers.values())
+        self._peers.clear()
+        for peer in peers:
+            peer.writer.close()
+        await asyncio.gather(
+            *(peer.writer.wait_closed() for peer in peers),
+            return_exceptions=True,
+        )
+
+    async def start_game(self) -> None:
+        if not self._peers:
+            raise RuntimeError("Aucun joueur n'est connecte.")
+        if any(not peer.ready for peer in self._peers.values()):
+            raise RuntimeError("Tous les joueurs doivent etre prets.")
+        await self._broadcast({"type": "START"})
+        self._game_started = True
+        await self.events.put({"type": "START"})
+
+    async def update_host_score(
+        self, score: int, accuracy: float, max_combo: int
+    ) -> None:
+        stats = _validate_score(score, accuracy, max_combo)
+        self._host_score = stats
+        message = {
+            "type": "SCORE", "player_id": "host",
+            "name": self.host_name, **stats,
+        }
+        await self._broadcast(message)
+        await self.events.put(message)
+
+    async def finish_host(
+        self, score: int, accuracy: float, max_combo: int
+    ) -> None:
+        self._host_score = _validate_score(score, accuracy, max_combo)
+        self._host_finished = True
+        message = {
+            "type": "FINISH", "player_id": "host",
+            "name": self.host_name, **self._host_score,
+        }
+        await self._broadcast(message)
+        await self.events.put(message)
+        await self._publish_results_if_finished()
+
+    async def _handle_connection(
+        self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
+    ) -> None:
+        peer: _Peer | None = None
+        try:
+            hello = await asyncio.wait_for(read_message(reader), timeout=10)
+            if hello["type"] != "HELLO":
+                raise ValueError("Le premier message doit etre HELLO.")
+            if self._game_started:
+                raise ValueError("La partie a deja commence.")
+            name = hello.get("name")
+            if not isinstance(name, str) or not name.strip() or len(name) > 24:
+                raise ValueError("Pseudo invalide.")
+            peer = _Peer(uuid.uuid4().hex, name.strip(), reader, writer)
+            self._peers[peer.player_id] = peer
+            await self._send(peer, {
+                "type": "WELCOME",
+                "player_id": peer.player_id,
+                "players": self.players,
+                "room_name": self.room_name,
+            })
+            await self._send(peer, {"type": "LEVEL", "level": self.level})
+            await self._broadcast_players()
+            await self.events.put({"type": "PLAYER_JOINED", "player": self._public_player(peer)})
+
+            while True:
+                message = await read_message(reader)
+                await self._handle_message(peer, message)
+                if message["type"] == "LEAVE":
+                    break
+        except (asyncio.IncompleteReadError, ConnectionError):
+            pass
+        except (ValueError, asyncio.TimeoutError) as error:
+            logger.info("Connexion LAN refusee: %s", error)
+            try:
+                await self._send_raw(writer, {"type": "ERROR", "message": str(error)})
+            except (ConnectionError, asyncio.IncompleteReadError):
+                pass
+        finally:
+            if peer is not None and self._peers.pop(peer.player_id, None) is not None:
+                writer.close()
+                await writer.wait_closed()
+                await self._broadcast_players()
+                await self.events.put({
+                    "type": "PLAYER_LEFT", "player_id": peer.player_id,
+                    "name": peer.name,
+                })
+                await self._publish_results_if_finished()
+            elif peer is None:
+                writer.close()
+                await writer.wait_closed()
+
+    async def _handle_message(self, peer: _Peer, message: dict[str, Any]) -> None:
+        kind = message["type"]
+        if kind == "READY":
+            peer.ready = True
+            await self._broadcast_players()
+            await self.events.put({"type": "PLAYER_READY", "player": self._public_player(peer)})
+        elif kind == "SCORE":
+            peer.score = _validate_score(
+                message.get("score"), message.get("accuracy"), message.get("max_combo")
+            )
+            forwarded = {
+                "type": "SCORE", "player_id": peer.player_id,
+                "name": peer.name, **peer.score,
+            }
+            await self._broadcast(forwarded)
+            await self.events.put(forwarded)
+        elif kind == "FINISH":
+            peer.score = _validate_score(
+                message.get("score"), message.get("accuracy"), message.get("max_combo")
+            )
+            peer.finished = True
+            finished = {
+                "type": "FINISH", "player_id": peer.player_id,
+                "name": peer.name, **peer.score,
+            }
+            await self._broadcast(finished)
+            await self.events.put(finished)
+            await self._publish_results_if_finished()
+        elif kind == "LEAVE":
+            return
+        else:
+            raise ValueError(f"Message inattendu du client: {kind}.")
+
+    async def _publish_results_if_finished(self) -> None:
+        if self._results_sent or not self._host_finished or not self._peers or not all(
+            peer.finished for peer in self._peers.values()
+        ):
+            return
+        scores = [
+            {"player_id": "host", "name": self.host_name, **self._host_score}
+        ] if self._host_score is not None else []
+        scores.extend(
+            {"player_id": peer.player_id, "name": peer.name, **peer.score}
+            for peer in self._peers.values() if peer.score is not None
+        )
+        scores.sort(key=lambda result: (
+            -int(result["score"]), -float(result["accuracy"]), -int(result["max_combo"])
+        ))
+        results = {"type": "RESULTS", "scores": scores}
+        self._results_sent = True
+        await self._broadcast(results)
+        await self.events.put(results)
+
+    async def _broadcast_players(self) -> None:
+        await self._broadcast({"type": "PLAYERS", "players": self.players})
+
+    async def _broadcast(self, message: dict[str, Any]) -> None:
+        peers = list(self._peers.values())
+        results = await asyncio.gather(
+            *(self._send(peer, message) for peer in peers),
+            return_exceptions=True,
+        )
+        for peer, result in zip(peers, results):
+            if isinstance(result, Exception):
+                logger.info("Envoi impossible au joueur %s: %s", peer.name, result)
+
+    async def _send(self, peer: _Peer, message: dict[str, Any]) -> None:
+        async with peer.send_lock:
+            peer.writer.write(encode_message(message))
+            await peer.writer.drain()
+
+    @staticmethod
+    async def _send_raw(writer: asyncio.StreamWriter, message: dict[str, Any]) -> None:
+        writer.write(encode_message(message))
+        await writer.drain()
+
+    @staticmethod
+    def _public_player(peer: _Peer) -> dict[str, Any]:
+        return {
+            "player_id": peer.player_id,
+            "name": peer.name,
+            "ready": peer.ready,
+            "finished": peer.finished,
+            "score": peer.score,
+        }
+
+
+def _validate_score(score: Any, accuracy: Any, max_combo: Any) -> dict[str, int | float]:
+    if isinstance(score, bool) or not isinstance(score, int) or score < 0:
+        raise ValueError("Score invalide.")
+    if isinstance(accuracy, bool) or not isinstance(accuracy, (int, float)) or not 0 <= accuracy <= 1:
+        raise ValueError("Precision invalide.")
+    if isinstance(max_combo, bool) or not isinstance(max_combo, int) or max_combo < 0:
+        raise ValueError("Combo invalide.")
+    return {"score": score, "accuracy": float(accuracy), "max_combo": max_combo}
