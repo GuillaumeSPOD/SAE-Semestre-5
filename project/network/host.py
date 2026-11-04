@@ -33,7 +33,7 @@ class GameHost:
         level: dict[str, Any],
         host: str = "0.0.0.0",
         port: int = TCP_PORT,
-        room_name: str = "BeatTaker",
+        room_name: str = "BeatForge",
         host_name: str = "Hote",
     ) -> None:
         validate_level(level)
