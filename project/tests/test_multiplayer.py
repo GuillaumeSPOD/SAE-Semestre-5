@@ -1,5 +1,8 @@
 import asyncio
+import hashlib
+import tempfile
 import unittest
+from pathlib import Path
 
 from network.client import GameClient
 from network.host import GameHost
@@ -33,28 +36,67 @@ async def next_host_event(host: GameHost, event_type: str) -> dict:
 
 
 class MultiplayerTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp_dir.cleanup)
+        self.root = Path(self.temp_dir.name)
+        self.audio_path = self.root / "track.wav"
+        self.audio_bytes = bytes(range(256)) * 1200
+        self.audio_path.write_bytes(self.audio_bytes)
+        self.level = {
+            **SAMPLE_LEVEL,
+            "audio_hash": hashlib.sha256(self.audio_bytes).hexdigest(),
+        }
+
     async def test_level_score_updates_and_final_ranking(self):
-        host = GameHost(SAMPLE_LEVEL, host="127.0.0.1", port=0)
+        host = GameHost(
+            self.level,
+            host="127.0.0.1",
+            port=0,
+            audio_path=self.audio_path,
+        )
         await host.start()
-        clients = [GameClient(), GameClient()]
+        clients = [
+            GameClient(self.root / "alice_songs"),
+            GameClient(self.root / "bob_songs"),
+        ]
         try:
+            with self.assertRaises(RuntimeError):
+                await host.finish_host(0, 0.0, 0)
             await clients[0].connect("127.0.0.1", "Alice", host.port)
             await clients[1].connect("127.0.0.1", "Bob", host.port)
-            self.assertEqual(clients[0].level, SAMPLE_LEVEL)
-            self.assertEqual(clients[1].level, SAMPLE_LEVEL)
+            self.assertEqual(clients[0].level, self.level)
+            self.assertEqual(clients[1].level, self.level)
+            self.assertEqual(clients[0].audio_path.read_bytes(), self.audio_bytes)
+            self.assertEqual(clients[1].audio_path.read_bytes(), self.audio_bytes)
 
             await clients[0].ready()
             await clients[1].ready()
             await next_host_event(host, "PLAYER_READY")
             await next_host_event(host, "PLAYER_READY")
             await host.start_game()
+            with self.assertRaises(RuntimeError):
+                await host.start_game()
             await next_event(clients[0], "START")
             await next_event(clients[1], "START")
+            with self.assertRaisesRegex(ValueError, "Precision"):
+                await host.update_host_score(1, float("nan"), 1)
+
+            await host.update_host_score(120, 0.82, 6)
+            host_update = await next_event(clients[0], "SCORE")
+            await next_event(clients[1], "SCORE")
+            self.assertEqual(
+                (host_update["score"], host_update["accuracy"], host_update["max_combo"]),
+                (120, 0.82, 6),
+            )
 
             await clients[0].send_score(150, 0.9, 8)
             received = await next_event(clients[1], "SCORE")
             self.assertEqual(received["name"], "Alice")
-            self.assertEqual(received["score"], 150)
+            self.assertEqual(
+                (received["score"], received["accuracy"], received["max_combo"]),
+                (150, 0.9, 8),
+            )
 
             await clients[0].finish(200, 0.95, 10)
             await clients[1].finish(300, 0.99, 12)
@@ -69,3 +111,14 @@ class MultiplayerTests(unittest.IsolatedAsyncioTestCase):
             for client in clients:
                 await client.close()
             await host.close()
+
+    async def test_host_rejects_audio_with_wrong_hash(self):
+        wrong_audio = self.root / "wrong.wav"
+        wrong_audio.write_bytes(b"not the song from the level")
+        with self.assertRaisesRegex(ValueError, "hash"):
+            GameHost(self.level, audio_path=wrong_audio)
+
+    async def test_client_rejects_non_finite_live_accuracy(self):
+        client = GameClient()
+        with self.assertRaisesRegex(ValueError, "Precision"):
+            await client.send_score(100, float("nan"), 2)

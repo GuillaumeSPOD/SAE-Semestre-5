@@ -7,7 +7,8 @@ from typing import Any
 MAX_MESSAGE_SIZE = 8 * 1024 * 1024
 MESSAGE_TYPES = {
     "HELLO", "WELCOME", "LEVEL", "PLAYERS", "READY", "START",
-    "SCORE", "FINISH", "RESULTS", "LEAVE", "ERROR",
+    "SCORE", "FINISH", "RESULTS", "AUDIO_BEGIN", "AUDIO_CHUNK",
+    "AUDIO_END", "LEAVE", "ERROR",
 }
 
 

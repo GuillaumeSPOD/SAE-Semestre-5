@@ -1,20 +1,29 @@
-"""LAN client for receiving the shared level and score updates."""
+"""TCP game client for downloading a level and receiving live score updates."""
 
 import asyncio
+import base64
+import binascii
+import hashlib
+import math
+import os
+import tempfile
+from pathlib import Path
 from typing import Any
 
-from config import TCP_PORT
+from config import MAX_AUDIO_SIZE_BYTES, NETWORK_AUDIO_CHUNK_SIZE, SONGS_DIR, TCP_PORT
 from network.protocol import ProtocolError, encode_message, read_message
 from utils.validation import validate_level
 
 
 class GameClient:
-    def __init__(self) -> None:
+    def __init__(self, audio_dir: str | Path = SONGS_DIR) -> None:
+        self.audio_dir = Path(audio_dir)
         self.reader: asyncio.StreamReader | None = None
         self.writer: asyncio.StreamWriter | None = None
         self.player_id: str | None = None
         self.players: list[dict[str, Any]] = []
         self.level: dict[str, Any] | None = None
+        self.audio_path: Path | None = None
         self.events: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
         self._receive_task: asyncio.Task[None] | None = None
         self._send_lock = asyncio.Lock()
@@ -41,6 +50,7 @@ class GameClient:
                 raise ConnectionError("Le niveau de la partie n'a pas ete recu.")
             self.level = level_message.get("level")
             validate_level(self.level)
+            self.audio_path = await self._receive_audio()
         except BaseException:
             await self.close()
             raise
@@ -51,6 +61,12 @@ class GameClient:
         await self._send({"type": "READY"})
 
     async def send_score(self, score: int, accuracy: float, max_combo: int) -> None:
+        if (
+            isinstance(accuracy, bool)
+            or not isinstance(accuracy, (int, float))
+            or not math.isfinite(accuracy)
+        ):
+            raise ValueError("Precision invalide.")
         await self._send({
             "type": "SCORE", "score": score,
             "accuracy": accuracy, "max_combo": max_combo,
@@ -88,6 +104,68 @@ class GameClient:
         async with self._send_lock:
             self.writer.write(encode_message(message))
             await self.writer.drain()
+
+    async def _receive_audio(self) -> Path:
+        assert self.reader is not None
+        begin = await asyncio.wait_for(read_message(self.reader), timeout=30)
+        if begin["type"] != "AUDIO_BEGIN":
+            raise ConnectionError("Le fichier audio du niveau n'a pas ete annonce.")
+        audio_hash = begin.get("audio_hash")
+        size = begin.get("size")
+        extension = begin.get("extension")
+        if (
+            audio_hash != self.level["audio_hash"]
+            or isinstance(size, bool)
+            or not isinstance(size, int)
+            or not 0 < size <= MAX_AUDIO_SIZE_BYTES
+            or extension not in {".mp3", ".wav", ".ogg"}
+        ):
+            raise ValueError("Informations du fichier audio invalides.")
+
+        self.audio_dir.mkdir(parents=True, exist_ok=True)
+        destination = self.audio_dir / f"{audio_hash}{extension}"
+        descriptor, temporary_name = tempfile.mkstemp(
+            prefix=f".{audio_hash}.", suffix=".part", dir=self.audio_dir
+        )
+        temporary_path = Path(temporary_name)
+        digest = hashlib.sha256()
+        received = 0
+        try:
+            with os.fdopen(descriptor, "wb") as audio_file:
+                while True:
+                    message = await asyncio.wait_for(read_message(self.reader), timeout=30)
+                    if message["type"] == "AUDIO_END":
+                        break
+                    if message["type"] != "AUDIO_CHUNK":
+                        raise ValueError("Bloc audio inattendu.")
+                    offset = message.get("offset")
+                    encoded = message.get("data")
+                    if (
+                        isinstance(offset, bool)
+                        or offset != received
+                        or not isinstance(encoded, str)
+                    ):
+                        raise ValueError("Ordre des blocs audio invalide.")
+                    try:
+                        chunk = base64.b64decode(encoded, validate=True)
+                    except (ValueError, binascii.Error) as error:
+                        raise ValueError("Bloc audio invalide.") from error
+                    if (
+                        not chunk
+                        or len(chunk) > NETWORK_AUDIO_CHUNK_SIZE
+                        or received + len(chunk) > size
+                    ):
+                        raise ValueError("Taille de bloc audio invalide.")
+                    audio_file.write(chunk)
+                    digest.update(chunk)
+                    received += len(chunk)
+            if received != size or digest.hexdigest() != audio_hash:
+                raise ValueError("Le fichier audio recu ne correspond pas au niveau.")
+            os.replace(temporary_path, destination)
+            return destination
+        except BaseException:
+            temporary_path.unlink(missing_ok=True)
+            raise
 
     async def _receive_messages(self) -> None:
         assert self.reader is not None

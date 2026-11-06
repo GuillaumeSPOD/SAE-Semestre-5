@@ -1,12 +1,16 @@
-"""Authoritative LAN host: distributes a level and relays player scores."""
+"""Authoritative TCP game host: distributes levels and relays live player scores."""
 
 import asyncio
+import base64
+import hashlib
 import logging
+import math
 import uuid
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
-from config import TCP_PORT
+from config import MAX_AUDIO_SIZE_BYTES, NETWORK_AUDIO_CHUNK_SIZE, TCP_PORT
 from network.protocol import encode_message, read_message
 from utils.validation import validate_level
 
@@ -35,8 +39,20 @@ class GameHost:
         port: int = TCP_PORT,
         room_name: str = "BeatForge",
         host_name: str = "Hote",
+        *,
+        audio_path: str | Path,
     ) -> None:
         validate_level(level)
+        self.audio_path = Path(audio_path)
+        if self.audio_path.suffix.lower() not in {".mp3", ".wav", ".ogg"}:
+            raise ValueError("Format audio non pris en charge.")
+        if not self.audio_path.is_file():
+            raise FileNotFoundError(f"Fichier audio introuvable: {self.audio_path}")
+        audio_size = self.audio_path.stat().st_size
+        if not 0 < audio_size <= MAX_AUDIO_SIZE_BYTES:
+            raise ValueError("Taille de fichier audio invalide ou trop importante.")
+        if _sha256_file(self.audio_path) != level["audio_hash"]:
+            raise ValueError("Le hash du fichier audio ne correspond pas au niveau.")
         self.level = level
         self.host = host
         self.port = port
@@ -71,10 +87,11 @@ class GameHost:
     async def start(self) -> None:
         if self._server is not None:
             raise RuntimeError("Le serveur est deja demarre.")
-        self._server = await asyncio.start_server(
+        server = await asyncio.start_server(
             self._handle_connection, self.host, self.port
         )
-        self.port = int(self._server.sockets[0].getsockname()[1])
+        self._server = server
+        self.port = int(server.sockets[0].getsockname()[1])
 
     async def close(self) -> None:
         if self._server is not None:
@@ -91,17 +108,21 @@ class GameHost:
         )
 
     async def start_game(self) -> None:
+        if self._game_started:
+            raise RuntimeError("La partie a deja commence.")
         if not self._peers:
             raise RuntimeError("Aucun joueur n'est connecte.")
         if any(not peer.ready for peer in self._peers.values()):
             raise RuntimeError("Tous les joueurs doivent etre prets.")
-        await self._broadcast({"type": "START"})
         self._game_started = True
+        await self._broadcast({"type": "START"})
         await self.events.put({"type": "START"})
 
     async def update_host_score(
         self, score: int, accuracy: float, max_combo: int
     ) -> None:
+        if not self._game_started or self._host_finished:
+            raise RuntimeError("Le score de l'hote ne peut pas etre modifie maintenant.")
         stats = _validate_score(score, accuracy, max_combo)
         self._host_score = stats
         message = {
@@ -114,6 +135,8 @@ class GameHost:
     async def finish_host(
         self, score: int, accuracy: float, max_combo: int
     ) -> None:
+        if not self._game_started or self._host_finished:
+            raise RuntimeError("La partie de l'hote est deja terminee ou non demarree.")
         self._host_score = _validate_score(score, accuracy, max_combo)
         self._host_finished = True
         message = {
@@ -146,6 +169,7 @@ class GameHost:
                 "room_name": self.room_name,
             })
             await self._send(peer, {"type": "LEVEL", "level": self.level})
+            await self._send_audio(peer)
             await self._broadcast_players()
             await self.events.put({"type": "PLAYER_JOINED", "player": self._public_player(peer)})
 
@@ -179,10 +203,14 @@ class GameHost:
     async def _handle_message(self, peer: _Peer, message: dict[str, Any]) -> None:
         kind = message["type"]
         if kind == "READY":
+            if self._game_started:
+                raise ValueError("La partie a deja commence.")
             peer.ready = True
             await self._broadcast_players()
             await self.events.put({"type": "PLAYER_READY", "player": self._public_player(peer)})
         elif kind == "SCORE":
+            if not self._game_started or peer.finished:
+                raise ValueError("Le joueur ne peut pas envoyer de score maintenant.")
             peer.score = _validate_score(
                 message.get("score"), message.get("accuracy"), message.get("max_combo")
             )
@@ -193,6 +221,8 @@ class GameHost:
             await self._broadcast(forwarded)
             await self.events.put(forwarded)
         elif kind == "FINISH":
+            if not self._game_started or peer.finished:
+                raise ValueError("La partie du joueur est deja terminee ou non demarree.")
             peer.score = _validate_score(
                 message.get("score"), message.get("accuracy"), message.get("max_combo")
             )
@@ -247,6 +277,31 @@ class GameHost:
             peer.writer.write(encode_message(message))
             await peer.writer.drain()
 
+    async def _send_audio(self, peer: _Peer) -> None:
+        size = self.audio_path.stat().st_size
+        if not 0 < size <= MAX_AUDIO_SIZE_BYTES:
+            raise ValueError("Taille de fichier audio invalide ou trop importante.")
+        await self._send(peer, {
+            "type": "AUDIO_BEGIN",
+            "audio_hash": self.level["audio_hash"],
+            "size": size,
+            "extension": self.audio_path.suffix.lower(),
+        })
+        digest = hashlib.sha256()
+        sent = 0
+        with self.audio_path.open("rb") as audio_file:
+            while chunk := audio_file.read(NETWORK_AUDIO_CHUNK_SIZE):
+                digest.update(chunk)
+                await self._send(peer, {
+                    "type": "AUDIO_CHUNK",
+                    "offset": sent,
+                    "data": base64.b64encode(chunk).decode("ascii"),
+                })
+                sent += len(chunk)
+        if digest.hexdigest() != self.level["audio_hash"] or sent != size:
+            raise ValueError("Le fichier audio a change pendant son transfert.")
+        await self._send(peer, {"type": "AUDIO_END"})
+
     @staticmethod
     async def _send_raw(writer: asyncio.StreamWriter, message: dict[str, Any]) -> None:
         writer.write(encode_message(message))
@@ -266,8 +321,21 @@ class GameHost:
 def _validate_score(score: Any, accuracy: Any, max_combo: Any) -> dict[str, int | float]:
     if isinstance(score, bool) or not isinstance(score, int) or score < 0:
         raise ValueError("Score invalide.")
-    if isinstance(accuracy, bool) or not isinstance(accuracy, (int, float)) or not 0 <= accuracy <= 1:
+    if (
+        isinstance(accuracy, bool)
+        or not isinstance(accuracy, (int, float))
+        or not math.isfinite(accuracy)
+        or not 0 <= accuracy <= 1
+    ):
         raise ValueError("Precision invalide.")
     if isinstance(max_combo, bool) or not isinstance(max_combo, int) or max_combo < 0:
         raise ValueError("Combo invalide.")
     return {"score": score, "accuracy": float(accuracy), "max_combo": max_combo}
+
+
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as audio_file:
+        while chunk := audio_file.read(NETWORK_AUDIO_CHUNK_SIZE):
+            digest.update(chunk)
+    return digest.hexdigest()
