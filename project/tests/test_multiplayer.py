@@ -112,6 +112,65 @@ class MultiplayerTests(unittest.IsolatedAsyncioTestCase):
                 await client.close()
             await host.close()
 
+    async def test_headless_host_starts_two_players_and_rejects_excess_players(self):
+        host = GameHost(
+            self.level,
+            host="127.0.0.1",
+            port=0,
+            audio_path=self.audio_path,
+            host_player=False,
+            min_players=2,
+            max_players=2,
+            auto_start=True,
+        )
+        await host.start()
+        clients = [
+            GameClient(self.root / "headless_alice"),
+            GameClient(self.root / "headless_bob"),
+        ]
+        extra_client = GameClient(self.root / "headless_extra")
+        try:
+            await clients[0].connect("127.0.0.1", "Alice", host.port)
+            await clients[1].connect("127.0.0.1", "Bob", host.port)
+            self.assertEqual(len(clients[0].players), 2)
+            self.assertNotIn("host", [player["player_id"] for player in clients[0].players])
+            with self.assertRaises(ConnectionError):
+                await extra_client.connect("127.0.0.1", "Extra", host.port)
+
+            await clients[0].ready()
+            await clients[1].ready()
+            await next_event(clients[0], "START")
+            await next_event(clients[1], "START")
+
+            await clients[0].send_score(100, 0.8, 4)
+            live_score = await next_event(clients[1], "SCORE")
+            self.assertEqual(live_score["name"], "Alice")
+
+            await clients[0].finish(100, 0.8, 4)
+            await clients[1].finish(150, 0.9, 6)
+            results = await next_event(clients[0], "RESULTS")
+            self.assertEqual([result["name"] for result in results["scores"]], ["Bob", "Alice"])
+
+            for client in clients:
+                await client.close()
+            for _ in range(20):
+                if not host.game_started:
+                    break
+                await asyncio.sleep(0.01)
+            self.assertFalse(host.game_started)
+
+            await clients[0].connect("127.0.0.1", "Alice", host.port)
+            await clients[1].connect("127.0.0.1", "Bob", host.port)
+            await clients[0].ready()
+            await clients[1].ready()
+            await next_event(clients[0], "START")
+            await next_event(clients[1], "START")
+        finally:
+            await extra_client.close()
+            for client in clients:
+                await client.close()
+            await host.close()
+
     async def test_host_rejects_audio_with_wrong_hash(self):
         wrong_audio = self.root / "wrong.wav"
         wrong_audio.write_bytes(b"not the song from the level")

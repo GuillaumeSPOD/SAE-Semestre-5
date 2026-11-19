@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 
 COLUMNS = 5
@@ -8,4 +9,9 @@ FORMAT_VERSION = 1
 GENERATOR_VERSION = 1
 MAX_LEVEL_NOTES = 100_000
 SONGS_DIR = Path(__file__).resolve().parent / "songs"
-DB_PATH = Path(__file__).resolve().parent / "game.db"
+DB_PATH = Path(
+    os.environ.get(
+        "BEATFORGE_DB_PATH",
+        str(Path(__file__).resolve().parent / "game.db"),
+    )
+)

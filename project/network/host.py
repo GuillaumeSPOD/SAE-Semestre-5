@@ -41,8 +41,22 @@ class GameHost:
         host_name: str = "Hote",
         *,
         audio_path: str | Path,
+        host_player: bool = True,
+        min_players: int = 1,
+        max_players: int | None = None,
+        auto_start: bool = False,
     ) -> None:
         validate_level(level)
+        if not isinstance(host_player, bool) or not isinstance(auto_start, bool):
+            raise ValueError("Les options host_player et auto_start doivent etre booleennes.")
+        if isinstance(min_players, bool) or not isinstance(min_players, int) or min_players < 1:
+            raise ValueError("Le nombre minimum de joueurs doit etre un entier positif.")
+        if max_players is not None and (
+            isinstance(max_players, bool)
+            or not isinstance(max_players, int)
+            or max_players < min_players
+        ):
+            raise ValueError("Le nombre maximum de joueurs doit etre superieur au minimum.")
         self.audio_path = Path(audio_path)
         if self.audio_path.suffix.lower() not in {".mp3", ".wav", ".ogg"}:
             raise ValueError("Format audio non pris en charge.")
@@ -58,6 +72,10 @@ class GameHost:
         self.port = port
         self.room_name = room_name
         self.host_name = host_name
+        self.host_player = host_player
+        self.min_players = min_players
+        self.max_players = max_players
+        self.auto_start = auto_start
         self.events: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
         self._server: asyncio.Server | None = None
         self._peers: dict[str, _Peer] = {}
@@ -74,7 +92,7 @@ class GameHost:
             "ready": True,
             "finished": self._host_finished,
             "score": self._host_score,
-        }]
+        }] if self.host_player else []
         players.extend({
             "player_id": peer.player_id,
             "name": peer.name,
@@ -83,6 +101,10 @@ class GameHost:
             "score": peer.score,
         } for peer in self._peers.values())
         return players
+
+    @property
+    def game_started(self) -> bool:
+        return self._game_started
 
     async def start(self) -> None:
         if self._server is not None:
@@ -110,8 +132,8 @@ class GameHost:
     async def start_game(self) -> None:
         if self._game_started:
             raise RuntimeError("La partie a deja commence.")
-        if not self._peers:
-            raise RuntimeError("Aucun joueur n'est connecte.")
+        if len(self._peers) < self.min_players:
+            raise RuntimeError("Pas assez de joueurs pour demarrer la partie.")
         if any(not peer.ready for peer in self._peers.values()):
             raise RuntimeError("Tous les joueurs doivent etre prets.")
         self._game_started = True
@@ -121,6 +143,8 @@ class GameHost:
     async def update_host_score(
         self, score: int, accuracy: float, max_combo: int
     ) -> None:
+        if not self.host_player:
+            raise RuntimeError("Cette salle n'a pas de joueur hote.")
         if not self._game_started or self._host_finished:
             raise RuntimeError("Le score de l'hote ne peut pas etre modifie maintenant.")
         stats = _validate_score(score, accuracy, max_combo)
@@ -135,6 +159,8 @@ class GameHost:
     async def finish_host(
         self, score: int, accuracy: float, max_combo: int
     ) -> None:
+        if not self.host_player:
+            raise RuntimeError("Cette salle n'a pas de joueur hote.")
         if not self._game_started or self._host_finished:
             raise RuntimeError("La partie de l'hote est deja terminee ou non demarree.")
         self._host_score = _validate_score(score, accuracy, max_combo)
@@ -157,6 +183,8 @@ class GameHost:
                 raise ValueError("Le premier message doit etre HELLO.")
             if self._game_started:
                 raise ValueError("La partie a deja commence.")
+            if self.max_players is not None and len(self._peers) >= self.max_players:
+                raise ValueError("La salle est complete.")
             name = hello.get("name")
             if not isinstance(name, str) or not name.strip() or len(name) > 24:
                 raise ValueError("Pseudo invalide.")
@@ -196,6 +224,12 @@ class GameHost:
                     "name": peer.name,
                 })
                 await self._publish_results_if_finished()
+                if not self.host_player and not self._peers and self._game_started:
+                    self._host_score = None
+                    self._host_finished = False
+                    self._results_sent = False
+                    self._game_started = False
+                    await self.events.put({"type": "ROOM_RESET"})
             elif peer is None:
                 writer.close()
                 await writer.wait_closed()
@@ -208,6 +242,13 @@ class GameHost:
             peer.ready = True
             await self._broadcast_players()
             await self.events.put({"type": "PLAYER_READY", "player": self._public_player(peer)})
+            if (
+                self.auto_start
+                and not self._game_started
+                and len(self._peers) >= self.min_players
+                and all(connected_peer.ready for connected_peer in self._peers.values())
+            ):
+                await self.start_game()
         elif kind == "SCORE":
             if not self._game_started or peer.finished:
                 raise ValueError("Le joueur ne peut pas envoyer de score maintenant.")
@@ -240,13 +281,15 @@ class GameHost:
             raise ValueError(f"Message inattendu du client: {kind}.")
 
     async def _publish_results_if_finished(self) -> None:
-        if self._results_sent or not self._host_finished or not self._peers or not all(
+        if self._results_sent or not self._peers or not all(
             peer.finished for peer in self._peers.values()
         ):
             return
+        if self.host_player and not self._host_finished:
+            return
         scores = [
             {"player_id": "host", "name": self.host_name, **self._host_score}
-        ] if self._host_score is not None else []
+        ] if self.host_player and self._host_score is not None else []
         scores.extend(
             {"player_id": peer.player_id, "name": peer.name, **peer.score}
             for peer in self._peers.values() if peer.score is not None
