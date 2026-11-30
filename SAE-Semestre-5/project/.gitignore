@@ -1,0 +1,11 @@
+# Base de donnees locale (propre a chaque joueur)
+game.db
+game.db-journal
+
+# Musiques importees (copiees et renommees par hash a l'import)
+songs/*
+!songs/.gitkeep
+
+# Fichiers generes par Python
+__pycache__/
+*.pyc
