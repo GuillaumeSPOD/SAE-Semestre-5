@@ -23,7 +23,8 @@ connexion SQLite), car c'est lui qui ecrit en base.
 import sqlite3
 from pathlib import Path
 
-from config import MAX_AUDIO_SIZE_BYTES
+from config import COLUMNS, MAX_AUDIO_SIZE_BYTES, SONGS_DIR
+from data import repo
 from generation import pipeline
 from utils.hashing import sha256_file
 from utils.jobs import LevelJob
@@ -102,6 +103,40 @@ class SongImport:
     def _fail(self, message):
         self.state = self.ERROR
         self.message = message
+
+
+def load_generated_level(connection, level_id):
+    """Adapt a stored generated level to the format used by the Pygame game."""
+    stored_level = repo.get_level(connection, level_id)
+    if stored_level is None:
+        raise ValueError("Le niveau genere est introuvable dans la base.")
+
+    song = repo.get_song_by_hash(connection, stored_level["audio_hash"])
+    if song is None:
+        raise ValueError("La musique associee au niveau est introuvable.")
+
+    audio_path = SONGS_DIR / song["filename"]
+    if not audio_path.is_file():
+        raise FileNotFoundError(f"Fichier audio introuvable : {audio_path}")
+
+    return {
+        "name": stored_level["title"],
+        "audio_path": audio_path,
+        "data": {
+            "average_bpm": stored_level["bpm"] or 120.0,
+            "duration_ms": stored_level["duration_ms"],
+            "columns": COLUMNS,
+            "notes": [
+                {
+                    "id": index,
+                    "time_ms": note[0],
+                    "column": note[1],
+                    "duration_ms": note[2],
+                }
+                for index, note in enumerate(stored_level["notes"])
+            ],
+        },
+    }
 
 
 def check_audio_file(path):

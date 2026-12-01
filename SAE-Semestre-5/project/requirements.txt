@@ -4,12 +4,14 @@ click==8.5.0
 h11==0.16.0
 httptools==0.8.0
 idna==3.20
+librosa==0.11.0
 numpy==2.4.6
 pygame==2.6.1
 python-dotenv==1.2.4
 python-multipart==0.0.32
 PyYAML==6.0.3
 redis==8.1.0
+scipy==1.16.3
 typing_extensions==4.16.0
 uvicorn==0.54.0
 websockets==17.2

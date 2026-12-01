@@ -2,6 +2,7 @@ import pygame
 import math
 import json
 import os
+import sqlite3
 import numpy as np
 from pathlib import Path
 
@@ -194,6 +195,9 @@ VISUALIZER_SMOOTHING = 0.20
 
 STATE_MAIN_MENU = "main_menu"
 STATE_LEVEL_SELECT = "level_select"
+STATE_SONG_SELECT = "song_select"
+STATE_SETTINGS = "settings"
+STATE_IMPORTING = "importing"
 STATE_PLAYING = "playing"
 STATE_RESULTS = "results"
 
@@ -208,14 +212,27 @@ main_menu_index = 0
 
 MAIN_MENU_OPTIONS = [
     "Jouer",
+    "Importer un WAV",
+    "Paramètres",
     "Quitter"
 ]
 
 levels = []
 
 selected_level_index = 0
+stored_songs = []
+selected_song_index = 0
+selected_difficulty_index = 1
+DIFFICULTY_PRESETS = (20, 40, 60, 80)
+DIFFICULTY_LABELS = ("Facile", "Normal", "Difficile", "Expert")
+settings_index = 0
+music_volume = 0.7
+selected_difficulty = 40
 
 level_select_message = ""
+import_message = ""
+active_import = None
+database_connection = None
 
 
 # ============================================================
@@ -284,6 +301,136 @@ def clamp(value, minimum, maximum):
 
 def lerp(a, b, t):
     return a + (b - a) * t
+
+
+def settings_file_path():
+    return Path.home() / ".beatforge" / "settings.json"
+
+
+def load_app_settings():
+
+    global music_volume
+    global selected_difficulty
+    global selected_difficulty_index
+
+    path = settings_file_path()
+    if not path.is_file():
+        return
+
+    try:
+        settings = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(settings, dict):
+            raise ValueError("Le fichier de parametres doit contenir un objet JSON.")
+        volume = settings.get("music_volume", music_volume)
+        difficulty = settings.get("difficulty", selected_difficulty)
+        if (
+            isinstance(volume, (int, float))
+            and not isinstance(volume, bool)
+            and math.isfinite(volume)
+        ):
+            music_volume = clamp(float(volume), 0.0, 1.0)
+        if isinstance(difficulty, int) and difficulty in DIFFICULTY_PRESETS:
+            selected_difficulty = difficulty
+            selected_difficulty_index = DIFFICULTY_PRESETS.index(difficulty)
+    except (OSError, json.JSONDecodeError, TypeError, ValueError) as error:
+        print(f"[PARAMETRES] Impossible de lire {path}: {error}")
+
+
+def save_app_settings():
+
+    path = settings_file_path()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            json.dumps({
+                "music_volume": music_volume,
+                "difficulty": selected_difficulty,
+            }, indent=2) + "\n",
+            encoding="utf-8",
+        )
+    except OSError as error:
+        print(f"[PARAMETRES] Impossible d'enregistrer {path}: {error}")
+
+
+def set_music_volume(value):
+
+    global music_volume
+
+    music_volume = clamp(float(value), 0.0, 1.0)
+    if AUDIO_AVAILABLE and pygame.mixer.get_init():
+        pygame.mixer.music.set_volume(music_volume)
+    save_app_settings()
+
+
+def set_selected_difficulty(index):
+
+    global selected_difficulty
+    global selected_difficulty_index
+
+    selected_difficulty_index = index % len(DIFFICULTY_PRESETS)
+    selected_difficulty = DIFFICULTY_PRESETS[selected_difficulty_index]
+    save_app_settings()
+
+
+def ensure_database_connection():
+
+    global database_connection
+
+    if database_connection is None:
+        from data import db
+
+        database_connection = db.connect()
+    return database_connection
+
+
+def scan_stored_songs():
+
+    from config import SONGS_DIR
+    from data import repo
+
+    connection = ensure_database_connection()
+    songs = repo.list_songs(connection)
+    for song in songs:
+        song["audio_path"] = SONGS_DIR / song["filename"]
+        song["levels"] = repo.list_levels(connection, song["id"])
+        song["audio_supported"] = (
+            song["audio_path"].is_file()
+            and song["audio_path"].suffix.lower() == ".wav"
+        )
+        song["available_difficulties"] = sorted({
+            level["difficulty"] for level in song["levels"]
+        })
+    return songs
+
+
+def open_song_library():
+
+    global game_state
+    global level_select_message
+    global levels
+    global selected_level_index
+    global selected_song_index
+    global stored_songs
+
+    try:
+        stored_songs = scan_stored_songs()
+        if stored_songs:
+            selected_song_index = min(
+                selected_song_index,
+                len(stored_songs) - 1,
+            )
+            game_state = STATE_SONG_SELECT
+            return
+
+        levels = scan_levels()
+        selected_level_index = 0
+        level_select_message = (
+            "Aucune musique en base; affichage des niveaux locaux."
+        )
+        game_state = STATE_LEVEL_SELECT
+    except (OSError, sqlite3.Error) as error:
+        level_select_message = f"Impossible de lire la bibliotheque : {error}"
+        game_state = STATE_LEVEL_SELECT
 
 
 def draw_centered_text(
@@ -669,6 +816,132 @@ def scan_levels():
     return found_levels
 
 
+def import_wav_from_dialog():
+
+    global active_import
+    global database_connection
+    global game_state
+    global import_message
+
+    try:
+        import tkinter as tk
+        from tkinter import filedialog
+    except ImportError as error:
+        import_message = (
+            "Boite de selection indisponible. "
+            "Installe tkinter (python3-tk sous Ubuntu)."
+        )
+        print(f"[IMPORT] {error}")
+        game_state = STATE_IMPORTING
+        return
+
+    try:
+        dialog_root = tk.Tk()
+        dialog_root.withdraw()
+        dialog_root.attributes("-topmost", True)
+        try:
+            audio_path = filedialog.askopenfilename(
+                title="Choisir un fichier WAV",
+                filetypes=[("Fichiers WAV", "*.wav")],
+            )
+        finally:
+            dialog_root.destroy()
+    except (OSError, RuntimeError, tk.TclError) as error:
+        import_message = (
+            "Boite de selection indisponible. "
+            "Installe tkinter (python3-tk sous Ubuntu)."
+        )
+        print(f"[IMPORT] {error}")
+        game_state = STATE_IMPORTING
+        return
+
+    if not audio_path:
+        return
+
+    try:
+        from utils.importer import SongImport
+
+        connection = ensure_database_connection()
+        active_import = SongImport(
+            connection,
+            audio_path,
+            selected_difficulty,
+        )
+        import_message = active_import.message
+        game_state = STATE_IMPORTING
+    except (ImportError, OSError, sqlite3.Error, ValueError) as error:
+        active_import = None
+        import_message = f"Import impossible : {error}"
+        game_state = STATE_IMPORTING
+
+
+def start_imported_level(level_id):
+
+    from utils.importer import load_generated_level
+
+    start_level(
+        load_generated_level(ensure_database_connection(), level_id)
+    )
+
+
+def start_selected_song(song):
+
+    global active_import
+    global game_state
+    global import_message
+
+    audio_path = song["audio_path"]
+    if not song["audio_supported"]:
+        active_import = None
+        import_message = (
+            f"Fichier WAV introuvable ou format non pris en charge : {audio_path}"
+        )
+        game_state = STATE_IMPORTING
+        return
+
+    try:
+        from utils.importer import SongImport
+
+        active_import = SongImport(
+            ensure_database_connection(),
+            audio_path,
+            selected_difficulty,
+        )
+        import_message = (
+            f"{song['title']} - difficulte {selected_difficulty}: "
+            f"{active_import.message}"
+        )
+        game_state = STATE_IMPORTING
+    except (OSError, sqlite3.Error, ValueError) as error:
+        active_import = None
+        import_message = f"Impossible de charger la musique : {error}"
+        game_state = STATE_IMPORTING
+
+
+def update_audio_import():
+
+    global active_import
+    global game_state
+    global import_message
+
+    if active_import is None:
+        return
+
+    try:
+        status = active_import.update()
+        import_message = active_import.message
+        if status == active_import.DONE:
+            level_id = active_import.level_id
+            active_import = None
+            start_imported_level(level_id)
+        elif status == active_import.ERROR:
+            active_import = None
+    except (OSError, sqlite3.Error, ValueError) as error:
+        active_import = None
+        import_message = f"Impossible de charger le niveau : {error}"
+        game_state = STATE_IMPORTING
+
+
 # ============================================================
 # CONVERSION COLONNE -> VOIE
 # ============================================================
@@ -900,7 +1173,7 @@ def play_level_music():
 
         print("[AUDIO] Chargement réussi.")
 
-        pygame.mixer.music.set_volume(1.0)
+        pygame.mixer.music.set_volume(music_volume)
 
         pygame.mixer.music.play()
 
@@ -2408,18 +2681,36 @@ def draw_main_menu():
     play_rect = draw_button(
         "Jouer",
         WIDTH // 2,
-        300,
+        250,
         selected=(
             main_menu_index == 0
+        )
+    )
+
+    import_rect = draw_button(
+        "Importer un WAV",
+        WIDTH // 2,
+        320,
+        selected=(
+            main_menu_index == 1
+        )
+    )
+
+    settings_rect = draw_button(
+        "Parametres",
+        WIDTH // 2,
+        390,
+        selected=(
+            main_menu_index == 2
         )
     )
 
     quit_rect = draw_button(
         "Quitter",
         WIDTH // 2,
-        390,
+        460,
         selected=(
-            main_menu_index == 1
+            main_menu_index == 3
         )
     )
 
@@ -2434,14 +2725,152 @@ def draw_main_menu():
         (
             WIDTH // 2
             - controls.get_width() // 2,
-            500
+            550
         )
     )
 
     return (
         play_rect,
+        import_rect,
+        settings_rect,
         quit_rect
     )
+
+
+def draw_song_select():
+
+    screen.fill(BACKGROUND_COLOR)
+    draw_centered_text("Musiques enregistrees", font_big, 35)
+    draw_centered_text(
+        "Haut/Bas : musique | Gauche/Droite : difficulte | Entree : jouer",
+        font_small,
+        HEIGHT - 35,
+        TEXT_SECONDARY,
+    )
+
+    if not stored_songs:
+        draw_centered_text(
+            "Aucune musique enregistree. Importe un WAV depuis le menu.",
+            font,
+            HEIGHT // 2,
+            WARNING_COLOR,
+        )
+        return [], None, None, None
+
+    max_visible = 6
+    start = max(
+        0,
+        selected_song_index - max_visible // 2,
+    )
+    end = min(len(stored_songs), start + max_visible)
+    if end - start < max_visible:
+        start = max(0, end - max_visible)
+
+    song_rects = []
+    y = 110
+    for index in range(start, end):
+        song = stored_songs[index]
+        rect = pygame.Rect(90, y, 820, 58)
+        selected = index == selected_song_index
+        color = BUTTON_HOVER_COLOR if selected else BUTTON_COLOR
+        pygame.draw.rect(screen, color, rect, border_radius=8)
+        pygame.draw.rect(screen, (130, 140, 175), rect, 1, border_radius=8)
+
+        title = font.render(song["title"], True, TEXT_COLOR)
+        screen.blit(title, (rect.x + 14, rect.y + 6))
+        existing = song["available_difficulties"]
+        if not song["audio_supported"]:
+            difficulty_status = "WAV indisponible ou format non pris en charge"
+            status_color = INVALID_COLOR
+        elif selected_difficulty in existing:
+            difficulty_status = "Niveau deja genere"
+            status_color = VALID_COLOR
+        else:
+            difficulty_status = "Le niveau sera genere au lancement"
+            status_color = WARNING_COLOR
+        status = font_small.render(difficulty_status, True, status_color)
+        screen.blit(status, (rect.x + 14, rect.y + 33))
+        song_rects.append((index, rect))
+        y += 68
+
+    selected_song = stored_songs[selected_song_index]
+    draw_centered_text(
+        f"Difficulte : {DIFFICULTY_LABELS[selected_difficulty_index]} "
+        f"({selected_difficulty})",
+        font,
+        HEIGHT - 155,
+    )
+    difficulty_minus = draw_button(
+        "<",
+        WIDTH // 2 - 210,
+        HEIGHT - 166,
+        55,
+        40,
+    )
+    difficulty_plus = draw_button(
+        ">",
+        WIDTH // 2 + 210,
+        HEIGHT - 166,
+        55,
+        40,
+    )
+    draw_centered_text(
+        f"Niveaux deja disponibles : "
+        f"{', '.join(map(str, selected_song['available_difficulties'])) or 'aucun'}",
+        font_small,
+        HEIGHT - 78,
+        TEXT_SECONDARY,
+    )
+    return song_rects, selected_song, difficulty_minus, difficulty_plus
+
+
+def draw_settings():
+
+    screen.fill(BACKGROUND_COLOR)
+    draw_centered_text("Parametres", font_title, 90)
+    draw_centered_text(
+        "Volume de la musique",
+        font,
+        210,
+        TEXT_SECONDARY,
+    )
+
+    volume_minus = draw_button("-", WIDTH // 2 - 150, 260, 70, 52)
+    volume_plus = draw_button("+", WIDTH // 2 + 150, 260, 70, 52)
+    bar = pygame.Rect(WIDTH // 2 - 100, 278, 200, 16)
+    pygame.draw.rect(screen, BUTTON_COLOR, bar, border_radius=6)
+    fill = pygame.Rect(
+        bar.x,
+        bar.y,
+        int(bar.width * music_volume),
+        bar.height,
+    )
+    pygame.draw.rect(screen, VALID_COLOR, fill, border_radius=6)
+    volume_label = font.render(f"{int(music_volume * 100)} %", True, TEXT_COLOR)
+    screen.blit(volume_label, volume_label.get_rect(center=(WIDTH // 2, 315)))
+
+    draw_centered_text("Difficulte par defaut", font, 390, TEXT_SECONDARY)
+    difficulty_minus = draw_button("-", WIDTH // 2 - 150, 430, 70, 52)
+    difficulty_plus = draw_button("+", WIDTH // 2 + 150, 430, 70, 52)
+    difficulty_label = font.render(
+        f"{DIFFICULTY_LABELS[selected_difficulty_index]} "
+        f"({selected_difficulty})",
+        True,
+        TEXT_COLOR,
+    )
+    screen.blit(
+        difficulty_label,
+        difficulty_label.get_rect(center=(WIDTH // 2, 456)),
+    )
+
+    back = draw_button("Retour", WIDTH // 2, 545)
+    draw_centered_text(
+        "Fleches : modifier | Echap : retour",
+        font_small,
+        HEIGHT - 35,
+        TEXT_SECONDARY,
+    )
+    return volume_minus, volume_plus, difficulty_minus, difficulty_plus, back
 
 
 # ============================================================
@@ -2708,6 +3137,10 @@ def draw_results():
 # BOUCLE PRINCIPALE
 # ============================================================
 
+load_app_settings()
+if AUDIO_AVAILABLE and pygame.mixer.get_init():
+    pygame.mixer.music.set_volume(music_volume)
+
 running = True
 
 while running:
@@ -2766,15 +3199,16 @@ while running:
 
                     if main_menu_index == 0:
 
-                        levels = scan_levels()
+                        open_song_library()
 
-                        selected_level_index = 0
+                    elif main_menu_index == 1:
 
-                        level_select_message = ""
+                        import_wav_from_dialog()
 
-                        game_state = (
-                            STATE_LEVEL_SELECT
-                        )
+                    elif main_menu_index == 2:
+
+                        settings_index = 0
+                        game_state = STATE_SETTINGS
 
                     else:
 
@@ -2846,6 +3280,60 @@ while running:
                                 + selected["reason"]
 
                             )
+
+        elif game_state == STATE_SONG_SELECT:
+
+            if event.type == pygame.KEYDOWN:
+
+                if event.key == pygame.K_ESCAPE:
+                    game_state = STATE_MAIN_MENU
+
+                elif event.key == pygame.K_UP and stored_songs:
+                    selected_song_index = (
+                        selected_song_index - 1
+                    ) % len(stored_songs)
+
+                elif event.key == pygame.K_DOWN and stored_songs:
+                    selected_song_index = (
+                        selected_song_index + 1
+                    ) % len(stored_songs)
+
+                elif event.key == pygame.K_LEFT:
+                    set_selected_difficulty(selected_difficulty_index - 1)
+
+                elif event.key == pygame.K_RIGHT:
+                    set_selected_difficulty(selected_difficulty_index + 1)
+
+                elif event.key == pygame.K_RETURN and stored_songs:
+                    start_selected_song(stored_songs[selected_song_index])
+
+        elif game_state == STATE_SETTINGS:
+
+            if event.type == pygame.KEYDOWN:
+
+                if event.key == pygame.K_ESCAPE:
+                    game_state = STATE_MAIN_MENU
+
+                elif event.key == pygame.K_UP:
+                    settings_index = (settings_index - 1) % 2
+
+                elif event.key == pygame.K_DOWN:
+                    settings_index = (settings_index + 1) % 2
+
+                elif event.key in (pygame.K_LEFT, pygame.K_RIGHT):
+                    direction = -1 if event.key == pygame.K_LEFT else 1
+                    if settings_index == 0:
+                        set_music_volume(music_volume + direction * 0.1)
+                    else:
+                        set_selected_difficulty(
+                            selected_difficulty_index + direction
+                        )
+
+        elif game_state == STATE_IMPORTING:
+
+            if event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE:
+                active_import = None
+                game_state = STATE_MAIN_MENU
 
         # ====================================================
         # EN JEU
@@ -2931,6 +3419,10 @@ while running:
     # UPDATE
     # ========================================================
 
+    if game_state == STATE_IMPORTING:
+
+        update_audio_import()
+
     if game_state == STATE_PLAYING:
 
         update_player()
@@ -2955,7 +3447,7 @@ while running:
 
     if game_state == STATE_MAIN_MENU:
 
-        play_rect, quit_rect = (
+        play_rect, import_rect, settings_rect, quit_rect = (
             draw_main_menu()
         )
 
@@ -2973,21 +3465,107 @@ while running:
                     event.pos
                 ):
 
-                    levels = scan_levels()
-
-                    selected_level_index = 0
-
-                    level_select_message = ""
-
-                    game_state = (
-                        STATE_LEVEL_SELECT
-                    )
+                    open_song_library()
 
                 elif quit_rect.collidepoint(
                     event.pos
                 ):
 
                     running = False
+
+                elif import_rect.collidepoint(
+                    event.pos
+                ):
+
+                    import_wav_from_dialog()
+
+                elif settings_rect.collidepoint(
+                    event.pos
+                ):
+
+                    settings_index = 0
+                    game_state = STATE_SETTINGS
+
+    elif game_state == STATE_SONG_SELECT:
+
+        song_rects, selected_song, difficulty_minus, difficulty_plus = (
+            draw_song_select()
+        )
+        for event in events:
+            if event.type != pygame.MOUSEBUTTONDOWN or event.button != 1:
+                continue
+            if difficulty_minus and difficulty_minus.collidepoint(event.pos):
+                set_selected_difficulty(selected_difficulty_index - 1)
+            elif difficulty_plus and difficulty_plus.collidepoint(event.pos):
+                set_selected_difficulty(selected_difficulty_index + 1)
+            else:
+                for index, rect in song_rects:
+                    if rect.collidepoint(event.pos):
+                        selected_song_index = index
+                        start_selected_song(stored_songs[index])
+                        break
+
+    elif game_state == STATE_SETTINGS:
+
+        (
+            volume_minus,
+            volume_plus,
+            difficulty_minus,
+            difficulty_plus,
+            back_rect,
+        ) = draw_settings()
+        for event in events:
+            if event.type != pygame.MOUSEBUTTONDOWN or event.button != 1:
+                continue
+            if volume_minus.collidepoint(event.pos):
+                set_music_volume(music_volume - 0.1)
+                settings_index = 0
+            elif volume_plus.collidepoint(event.pos):
+                set_music_volume(music_volume + 0.1)
+                settings_index = 0
+            elif difficulty_minus.collidepoint(event.pos):
+                set_selected_difficulty(selected_difficulty_index - 1)
+                settings_index = 1
+            elif difficulty_plus.collidepoint(event.pos):
+                set_selected_difficulty(selected_difficulty_index + 1)
+                settings_index = 1
+            elif back_rect.collidepoint(event.pos):
+                game_state = STATE_MAIN_MENU
+
+    elif game_state == STATE_IMPORTING:
+
+        screen.fill(BACKGROUND_COLOR)
+        draw_centered_text(
+            "Preparation de la musique",
+            font_big,
+            180,
+        )
+        draw_centered_text(
+            import_message,
+            font,
+            260,
+            TEXT_SECONDARY,
+        )
+        draw_centered_text(
+            f"Difficulte du generateur : {selected_difficulty}",
+            font_small,
+            320,
+            TEXT_SECONDARY,
+        )
+        if active_import is not None:
+            draw_centered_text(
+                "La generation peut prendre quelques secondes.",
+                font_small,
+                370,
+                TEXT_SECONDARY,
+            )
+        else:
+            draw_centered_text(
+                "Echap pour revenir au menu",
+                font_small,
+                420,
+                TEXT_SECONDARY,
+            )
 
     # --------------------------------------------------------
     # LEVEL SELECT
@@ -3130,5 +3708,8 @@ while running:
 # ============================================================
 
 stop_music()
+
+if database_connection is not None:
+    database_connection.close()
 
 pygame.quit()
