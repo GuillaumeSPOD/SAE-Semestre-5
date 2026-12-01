@@ -15,9 +15,11 @@ services:
       GAME_MIN_PLAYERS: ${GAME_MIN_PLAYERS:-2}
       GAME_MAX_PLAYERS: ${GAME_MAX_PLAYERS:-8}
       GAME_ROOM_NAME: ${GAME_ROOM_NAME:-BeatForge}
+      PYTHONUNBUFFERED: "1"
     volumes:
       - ./server-data:/data
     networks: [frontnet]
+    restart: unless-stopped
 
   grafana:
     image: grafana/grafana:latest

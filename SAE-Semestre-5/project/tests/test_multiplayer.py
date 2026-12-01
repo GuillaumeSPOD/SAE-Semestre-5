@@ -54,6 +54,8 @@ class MultiplayerTests(unittest.IsolatedAsyncioTestCase):
             host="127.0.0.1",
             port=0,
             audio_path=self.audio_path,
+            min_players=2,
+            max_players=2,
         )
         await host.start()
         clients = [
@@ -61,8 +63,6 @@ class MultiplayerTests(unittest.IsolatedAsyncioTestCase):
             GameClient(self.root / "bob_songs"),
         ]
         try:
-            with self.assertRaises(RuntimeError):
-                await host.finish_host(0, 0.0, 0)
             await clients[0].connect("127.0.0.1", "Alice", host.port)
             await clients[1].connect("127.0.0.1", "Bob", host.port)
             self.assertEqual(clients[0].level, self.level)
@@ -71,24 +71,14 @@ class MultiplayerTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(clients[1].audio_path.read_bytes(), self.audio_bytes)
 
             await clients[0].ready()
+            await next_host_event(host, "PLAYER_READY")
+            with self.assertRaises(asyncio.TimeoutError):
+                await asyncio.wait_for(next_host_event(host, "START"), timeout=0.05)
+
             await clients[1].ready()
             await next_host_event(host, "PLAYER_READY")
-            await next_host_event(host, "PLAYER_READY")
-            await host.start_game()
-            with self.assertRaises(RuntimeError):
-                await host.start_game()
             await next_event(clients[0], "START")
             await next_event(clients[1], "START")
-            with self.assertRaisesRegex(ValueError, "Precision"):
-                await host.update_host_score(1, float("nan"), 1)
-
-            await host.update_host_score(120, 0.82, 6)
-            host_update = await next_event(clients[0], "SCORE")
-            await next_event(clients[1], "SCORE")
-            self.assertEqual(
-                (host_update["score"], host_update["accuracy"], host_update["max_combo"]),
-                (120, 0.82, 6),
-            )
 
             await clients[0].send_score(150, 0.9, 8)
             received = await next_event(clients[1], "SCORE")
@@ -97,16 +87,68 @@ class MultiplayerTests(unittest.IsolatedAsyncioTestCase):
                 (received["score"], received["accuracy"], received["max_combo"]),
                 (150, 0.9, 8),
             )
-
             await clients[0].finish(200, 0.95, 10)
             await clients[1].finish(300, 0.99, 12)
-            await host.finish_host(250, 0.97, 11)
             results = await next_event(clients[0], "RESULTS")
             self.assertEqual(
                 [result["name"] for result in results["scores"]],
-                ["Bob", "Hote", "Alice"],
+                ["Bob", "Alice"],
             )
-            self.assertEqual(len(results["scores"]), 3)
+            self.assertEqual(len(results["scores"]), 2)
+        finally:
+            for client in clients:
+                await client.close()
+            await host.close()
+
+    async def test_rejects_players_over_configured_limit(self):
+        host = GameHost(
+            self.level,
+            host="127.0.0.1",
+            port=0,
+            audio_path=self.audio_path,
+            min_players=2,
+            max_players=2,
+        )
+        await host.start()
+        clients = [GameClient(self.root / f"player_{index}") for index in range(3)]
+        try:
+            await clients[0].connect("127.0.0.1", "Alice", host.port)
+            await clients[1].connect("127.0.0.1", "Bob", host.port)
+            with self.assertRaisesRegex(ConnectionError, "complete"):
+                await clients[2].connect("127.0.0.1", "Cara", host.port)
+        finally:
+            for client in clients:
+                await client.close()
+            await host.close()
+
+    async def test_disconnected_player_is_in_final_results(self):
+        host = GameHost(
+            self.level,
+            host="127.0.0.1",
+            port=0,
+            audio_path=self.audio_path,
+        )
+        await host.start()
+        clients = [
+            GameClient(self.root / "disconnecting"),
+            GameClient(self.root / "remaining"),
+        ]
+        try:
+            await clients[0].connect("127.0.0.1", "Alice", host.port)
+            await clients[1].connect("127.0.0.1", "Bob", host.port)
+            await clients[0].ready()
+            await clients[1].ready()
+            await next_event(clients[0], "START")
+            await next_event(clients[1], "START")
+
+            await clients[0].close()
+            await next_host_event(host, "PLAYER_LEFT")
+            await clients[1].finish(150, 0.75, 4)
+            results = await next_event(clients[1], "RESULTS")
+            self.assertEqual(
+                [(player["name"], player["score"]) for player in results["scores"]],
+                [("Bob", 150), ("Alice", 0)],
+            )
         finally:
             for client in clients:
                 await client.close()

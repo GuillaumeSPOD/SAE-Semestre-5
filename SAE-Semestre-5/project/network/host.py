@@ -38,10 +38,20 @@ class GameHost:
         host: str = "0.0.0.0",
         port: int = TCP_PORT,
         room_name: str = "BeatForge",
-        host_name: str = "Hote",
         *,
         audio_path: str | Path,
+        min_players: int = 2,
+        max_players: int = 8,
     ) -> None:
+        if (
+            isinstance(min_players, bool)
+            or not isinstance(min_players, int)
+            or isinstance(max_players, bool)
+            or not isinstance(max_players, int)
+            or min_players < 2
+            or max_players < min_players
+        ):
+            raise ValueError("Limites de joueurs invalides.")
         validate_level(level)
         self.audio_path = Path(audio_path)
         if self.audio_path.suffix.lower() not in {".mp3", ".wav", ".ogg"}:
@@ -57,32 +67,28 @@ class GameHost:
         self.host = host
         self.port = port
         self.room_name = room_name
-        self.host_name = host_name
+        self.min_players = min_players
+        self.max_players = max_players
         self.events: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
         self._server: asyncio.Server | None = None
         self._peers: dict[str, _Peer] = {}
-        self._host_score: dict[str, int | float] | None = None
-        self._host_finished = False
+        self._participants: dict[str, str] = {}
+        self._finished_scores: dict[str, dict[str, Any]] = {}
         self._results_sent = False
         self._game_started = False
 
     @property
     def players(self) -> list[dict[str, Any]]:
-        players = [{
-            "player_id": "host",
-            "name": self.host_name,
-            "ready": True,
-            "finished": self._host_finished,
-            "score": self._host_score,
-        }]
-        players.extend({
-            "player_id": peer.player_id,
-            "name": peer.name,
-            "ready": peer.ready,
-            "finished": peer.finished,
-            "score": peer.score,
-        } for peer in self._peers.values())
-        return players
+        return [
+            {
+                "player_id": peer.player_id,
+                "name": peer.name,
+                "ready": peer.ready,
+                "finished": peer.finished,
+                "score": peer.score,
+            }
+            for peer in self._peers.values()
+        ]
 
     async def start(self) -> None:
         if self._server is not None:
@@ -110,42 +116,17 @@ class GameHost:
     async def start_game(self) -> None:
         if self._game_started:
             raise RuntimeError("La partie a deja commence.")
-        if not self._peers:
-            raise RuntimeError("Aucun joueur n'est connecte.")
+        if len(self._peers) < self.min_players:
+            raise RuntimeError("Pas assez de joueurs pour commencer.")
         if any(not peer.ready for peer in self._peers.values()):
             raise RuntimeError("Tous les joueurs doivent etre prets.")
         self._game_started = True
-        await self._broadcast({"type": "START"})
-        await self.events.put({"type": "START"})
-
-    async def update_host_score(
-        self, score: int, accuracy: float, max_combo: int
-    ) -> None:
-        if not self._game_started or self._host_finished:
-            raise RuntimeError("Le score de l'hote ne peut pas etre modifie maintenant.")
-        stats = _validate_score(score, accuracy, max_combo)
-        self._host_score = stats
-        message = {
-            "type": "SCORE", "player_id": "host",
-            "name": self.host_name, **stats,
+        self._participants = {
+            peer.player_id: peer.name for peer in self._peers.values()
         }
+        message = {"type": "START", "start_in": 2.0}
         await self._broadcast(message)
         await self.events.put(message)
-
-    async def finish_host(
-        self, score: int, accuracy: float, max_combo: int
-    ) -> None:
-        if not self._game_started or self._host_finished:
-            raise RuntimeError("La partie de l'hote est deja terminee ou non demarree.")
-        self._host_score = _validate_score(score, accuracy, max_combo)
-        self._host_finished = True
-        message = {
-            "type": "FINISH", "player_id": "host",
-            "name": self.host_name, **self._host_score,
-        }
-        await self._broadcast(message)
-        await self.events.put(message)
-        await self._publish_results_if_finished()
 
     async def _handle_connection(
         self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
@@ -157,6 +138,8 @@ class GameHost:
                 raise ValueError("Le premier message doit etre HELLO.")
             if self._game_started:
                 raise ValueError("La partie a deja commence.")
+            if len(self._peers) >= self.max_players:
+                raise ValueError("La partie est complete.")
             name = hello.get("name")
             if not isinstance(name, str) or not name.strip() or len(name) > 24:
                 raise ValueError("Pseudo invalide.")
@@ -188,6 +171,19 @@ class GameHost:
                 pass
         finally:
             if peer is not None and self._peers.pop(peer.player_id, None) is not None:
+                if (
+                    self._game_started
+                    and peer.player_id in self._participants
+                    and peer.player_id not in self._finished_scores
+                ):
+                    self._record_finished_score(peer)
+                    await self._broadcast({
+                        "type": "FINISH",
+                        "player_id": peer.player_id,
+                        "name": peer.name,
+                        **self._finished_scores[peer.player_id],
+                        "disconnected": True,
+                    })
                 writer.close()
                 await writer.wait_closed()
                 await self._broadcast_players()
@@ -205,9 +201,13 @@ class GameHost:
         if kind == "READY":
             if self._game_started:
                 raise ValueError("La partie a deja commence.")
-            peer.ready = True
+            if not peer.ready:
+                peer.ready = True
+                await self.events.put({
+                    "type": "PLAYER_READY", "player": self._public_player(peer)
+                })
             await self._broadcast_players()
-            await self.events.put({"type": "PLAYER_READY", "player": self._public_player(peer)})
+            await self._maybe_start_game()
         elif kind == "SCORE":
             if not self._game_started or peer.finished:
                 raise ValueError("Le joueur ne peut pas envoyer de score maintenant.")
@@ -227,6 +227,11 @@ class GameHost:
                 message.get("score"), message.get("accuracy"), message.get("max_combo")
             )
             peer.finished = True
+            self._finished_scores[peer.player_id] = {
+                "player_id": peer.player_id,
+                "name": peer.name,
+                **peer.score,
+            }
             finished = {
                 "type": "FINISH", "player_id": peer.player_id,
                 "name": peer.name, **peer.score,
@@ -240,17 +245,17 @@ class GameHost:
             raise ValueError(f"Message inattendu du client: {kind}.")
 
     async def _publish_results_if_finished(self) -> None:
-        if self._results_sent or not self._host_finished or not self._peers or not all(
-            peer.finished for peer in self._peers.values()
+        if (
+            self._results_sent
+            or not self._game_started
+            or not self._participants
+            or not all(
+                player_id in self._finished_scores
+                for player_id in self._participants
+            )
         ):
             return
-        scores = [
-            {"player_id": "host", "name": self.host_name, **self._host_score}
-        ] if self._host_score is not None else []
-        scores.extend(
-            {"player_id": peer.player_id, "name": peer.name, **peer.score}
-            for peer in self._peers.values() if peer.score is not None
-        )
+        scores = list(self._finished_scores.values())
         scores.sort(key=lambda result: (
             -int(result["score"]), -float(result["accuracy"]), -int(result["max_combo"])
         ))
@@ -258,6 +263,21 @@ class GameHost:
         self._results_sent = True
         await self._broadcast(results)
         await self.events.put(results)
+
+    async def _maybe_start_game(self) -> None:
+        if (
+            not self._game_started
+            and len(self._peers) >= self.min_players
+            and all(peer.ready for peer in self._peers.values())
+        ):
+            await self.start_game()
+
+    def _record_finished_score(self, peer: _Peer) -> None:
+        self._finished_scores[peer.player_id] = {
+            "player_id": peer.player_id,
+            "name": peer.name,
+            **(peer.score or {"score": 0, "accuracy": 0.0, "max_combo": 0}),
+        }
 
     async def _broadcast_players(self) -> None:
         await self._broadcast({"type": "PLAYERS", "players": self.players})
