@@ -5,6 +5,7 @@ services:
       dockerfile: app/Dockerfile
     ports:
       - "10.1.136.50:50000:50000/tcp"
+      - "10.1.136.50:8000:8000/tcp"
     environment:
       BEATFORGE_DB_PATH: /data/game.db
       BEATFORGE_SONGS_DIR: /data/songs
@@ -13,6 +14,8 @@ services:
       GAME_DIFFICULTY: ${GAME_DIFFICULTY:-}
       GAME_HOST: 0.0.0.0
       GAME_PORT: 50000
+      GAME_METRICS_HOST: 0.0.0.0
+      GAME_METRICS_PORT: 8000
       GAME_MIN_PLAYERS: ${GAME_MIN_PLAYERS:-2}
       GAME_MAX_PLAYERS: ${GAME_MAX_PLAYERS:-8}
       GAME_ROOM_NAME: ${GAME_ROOM_NAME:-BeatForge}
@@ -23,49 +26,22 @@ services:
     networks: [frontnet]
     restart: unless-stopped
 
-  grafana:
-    image: grafana/grafana:latest
-    ports:
-      - "10.1.136.50:3000:3000"
-    environment:
-      GF_SECURITY_ADMIN_USER: ${GF_ADMIN_USER}
-      GF_SECURITY_ADMIN_PASSWORD: ${GF_ADMIN_PASSWORD}
-    volumes:
-      - grafanadata:/var/lib/grafana
-      - ./grafana/provisioning/datasources:/etc/grafana/provisioning/datasources:ro
-    networks: [frontnet, backnet]
-    depends_on: [prometheus]
-
-  prometheus:
-    image: prom/prometheus:latest
-    ports:
-      - "127.0.0.1:9090:9090"
-    volumes:
-      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
-      - prometheusdata:/prometheus
+  node-exporter:
+    image: prom/node-exporter:latest
     command:
-      - --config.file=/etc/prometheus/prometheus.yml
-      - --storage.tsdb.path=/prometheus
-    networks: [frontnet, backnet]
-
-  smokeping:
-    image: lscr.io/linuxserver/smokeping:latest
-    ports:
-      - "10.1.136.50:8081:80"
-    environment:
-      TZ: Europe/Paris
+      - --path.procfs=/host/proc
+      - --path.sysfs=/host/sys
+      - --path.rootfs=/host/root
+      - --collector.filesystem.mount-points-exclude=^/(dev|proc|sys|var/lib/docker/.+|var/lib/containerd/.+)($|/)
     volumes:
-      - ./smokeping/config:/config
-      - ./smokeping/data:/data
-    networks: [frontnet, backnet]
+      - /proc:/host/proc:ro
+      - /sys:/host/sys:ro
+      - /:/host/root:ro,rslave
+    ports:
+      - "10.1.136.50:9100:9100/tcp"
+    networks: [frontnet]
+    restart: unless-stopped
 
 networks:
   frontnet:
     driver: bridge
-  backnet:
-    driver: bridge
-    internal: true           # réseau isolé, sans accès internet
-
-volumes:
-  grafanadata:
-  prometheusdata:

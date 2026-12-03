@@ -76,6 +76,10 @@ class GameHost:
         self._finished_scores: dict[str, dict[str, Any]] = {}
         self._results_sent = False
         self._game_started = False
+        self._connections_total = 0
+        self._score_updates_total = 0
+        self._finished_players_total = 0
+        self._scores_by_player: dict[str, dict[str, int | float]] = {}
 
     @property
     def players(self) -> list[dict[str, Any]]:
@@ -89,6 +93,34 @@ class GameHost:
             }
             for peer in self._peers.values()
         ]
+
+    def metrics_snapshot(self) -> dict[str, int | float]:
+        scores = list(self._scores_by_player.values())
+        score_count = len(scores)
+        return {
+            "players_connected": len(self._peers),
+            "players_ready": sum(peer.ready for peer in self._peers.values()),
+            "game_started": int(self._game_started),
+            "games_started_total": int(self._game_started),
+            "connections_total": self._connections_total,
+            "score_updates_total": self._score_updates_total,
+            "players_finished_total": self._finished_players_total,
+            "scored_players": score_count,
+            "score_average": (
+                sum(int(score["score"]) for score in scores) / score_count
+                if score_count else 0.0
+            ),
+            "score_max": max(
+                (int(score["score"]) for score in scores), default=0
+            ),
+            "accuracy_average": (
+                sum(float(score["accuracy"]) for score in scores) / score_count
+                if score_count else 0.0
+            ),
+            "max_combo": max(
+                (int(score["max_combo"]) for score in scores), default=0
+            ),
+        }
 
     async def start(self) -> None:
         if self._server is not None:
@@ -145,6 +177,7 @@ class GameHost:
                 raise ValueError("Pseudo invalide.")
             peer = _Peer(uuid.uuid4().hex, name.strip(), reader, writer)
             self._peers[peer.player_id] = peer
+            self._connections_total += 1
             await self._send(peer, {
                 "type": "WELCOME",
                 "player_id": peer.player_id,
@@ -214,6 +247,8 @@ class GameHost:
             peer.score = _validate_score(
                 message.get("score"), message.get("accuracy"), message.get("max_combo")
             )
+            self._score_updates_total += 1
+            self._scores_by_player[peer.player_id] = peer.score
             forwarded = {
                 "type": "SCORE", "player_id": peer.player_id,
                 "name": peer.name, **peer.score,
@@ -226,7 +261,9 @@ class GameHost:
             peer.score = _validate_score(
                 message.get("score"), message.get("accuracy"), message.get("max_combo")
             )
+            self._scores_by_player[peer.player_id] = peer.score
             peer.finished = True
+            self._finished_players_total += 1
             self._finished_scores[peer.player_id] = {
                 "player_id": peer.player_id,
                 "name": peer.name,
@@ -273,10 +310,15 @@ class GameHost:
             await self.start_game()
 
     def _record_finished_score(self, peer: _Peer) -> None:
+        score = peer.score or {
+            "score": 0, "accuracy": 0.0, "max_combo": 0
+        }
+        self._scores_by_player[peer.player_id] = score
+        self._finished_players_total += 1
         self._finished_scores[peer.player_id] = {
             "player_id": peer.player_id,
             "name": peer.name,
-            **(peer.score or {"score": 0, "accuracy": 0.0, "max_combo": 0}),
+            **score,
         }
 
     async def _broadcast_players(self) -> None:

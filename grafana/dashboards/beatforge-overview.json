@@ -1,0 +1,99 @@
+{
+  "id": null,
+  "uid": "beatforge-overview",
+  "title": "BeatForge - Supervision",
+  "tags": ["beatforge", "sae"],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "15s",
+  "time": {"from": "now-1h", "to": "now"},
+  "panels": [
+    {
+      "id": 1,
+      "title": "Joueurs connectes",
+      "type": "stat",
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 5, "w": 6, "x": 0, "y": 0},
+      "targets": [{"expr": "beatforge_players_connected", "refId": "A"}]
+    },
+    {
+      "id": 2,
+      "title": "Joueurs prets",
+      "type": "stat",
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 5, "w": 6, "x": 6, "y": 0},
+      "targets": [{"expr": "beatforge_players_ready", "refId": "A"}]
+    },
+    {
+      "id": 3,
+      "title": "Etat de la partie",
+      "type": "stat",
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 5, "w": 6, "x": 12, "y": 0},
+      "targets": [{"expr": "beatforge_game_started", "refId": "A"}]
+    },
+    {
+      "id": 4,
+      "title": "Score moyen courant",
+      "type": "stat",
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 5, "w": 6, "x": 18, "y": 0},
+      "targets": [{"expr": "beatforge_score_average", "refId": "A"}]
+    },
+    {
+      "id": 5,
+      "title": "Scores moyens par joueur",
+      "type": "timeseries",
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 5},
+      "targets": [{"expr": "beatforge_score_average", "refId": "A"}]
+    },
+    {
+      "id": 6,
+      "title": "Precision moyenne (%)",
+      "type": "timeseries",
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 5},
+      "fieldConfig": {"defaults": {"unit": "percentunit"}, "overrides": []},
+      "targets": [{"expr": "beatforge_accuracy_average", "refId": "A"}]
+    },
+    {
+      "id": 7,
+      "title": "Activite de la partie",
+      "type": "timeseries",
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 13},
+      "targets": [
+        {"expr": "rate(beatforge_score_updates_total[1m])", "legendFormat": "Mises a jour de score/s", "refId": "A"},
+        {"expr": "beatforge_score_max", "legendFormat": "Meilleur score courant", "refId": "B"}
+      ]
+    },
+    {
+      "id": 8,
+      "title": "Ressources VM1 (CPU %)",
+      "type": "timeseries",
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 13},
+      "fieldConfig": {"defaults": {"unit": "percent", "min": 0, "max": 100}, "overrides": []},
+      "targets": [{"expr": "100 - avg by(instance) (rate(node_cpu_seconds_total{mode=\"idle\"}[5m])) * 100", "refId": "A"}]
+    },
+    {
+      "id": 9,
+      "title": "Disponibilite des sondes",
+      "type": "stat",
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 5, "w": 12, "x": 0, "y": 21},
+      "targets": [{"expr": "probe_success", "legendFormat": "{{instance}}", "refId": "A"}]
+    },
+    {
+      "id": 10,
+      "title": "Latence reseau (secondes)",
+      "type": "timeseries",
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 24, "x": 0, "y": 26},
+      "fieldConfig": {"defaults": {"unit": "s"}, "overrides": []},
+      "targets": [{"expr": "probe_duration_seconds", "legendFormat": "{{instance}}", "refId": "A"}]
+    }
+  ]
+}

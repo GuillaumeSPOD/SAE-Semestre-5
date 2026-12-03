@@ -10,15 +10,17 @@ remark = Latence des services de la SAE
 menu = Infrastructure
 title = Services du projet
 
-++ app
-menu = Serveur de jeu
-title = Latence vers app
-host = app
+++ BeatForge
+menu = Serveur BeatForge
+title = Latence reseau VM1
+host = 10.1.136.50
 
-++ db
-menu = Base de donnees
-title = Latence vers db
-host = db
+++ GameTCP
+probe = TCPPing
+menu = Port TCP du jeu
+title = Latence du port TCP 50000
+host = 10.1.136.50
+port = 50000
 
 + Internet
 menu = Internet
