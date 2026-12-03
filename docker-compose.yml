@@ -7,9 +7,10 @@ services:
       - "10.1.136.50:50000:50000/tcp"
     environment:
       BEATFORGE_DB_PATH: /data/game.db
-      GAME_LEVEL_FILE: ${GAME_LEVEL_FILE:-/data/level.json}
-      GAME_AUDIO_FILE: ${GAME_AUDIO_FILE:-/data/track.wav}
+      BEATFORGE_SONGS_DIR: /data/songs
       GAME_LEVEL_ID: ${GAME_LEVEL_ID:-}
+      GAME_SONG_ID: ${GAME_SONG_ID:-}
+      GAME_DIFFICULTY: ${GAME_DIFFICULTY:-}
       GAME_HOST: 0.0.0.0
       GAME_PORT: 50000
       GAME_MIN_PLAYERS: ${GAME_MIN_PLAYERS:-2}
@@ -17,7 +18,8 @@ services:
       GAME_ROOM_NAME: ${GAME_ROOM_NAME:-BeatForge}
       PYTHONUNBUFFERED: "1"
     volumes:
-      - ./server-data:/data
+      - ./SAE-Semestre-5/project/game.db:/data/game.db:ro
+      - ./SAE-Semestre-5/project/songs:/data/songs:ro
     networks: [frontnet]
     restart: unless-stopped
 
