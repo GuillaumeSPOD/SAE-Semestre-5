@@ -129,9 +129,26 @@ def _score_snapshot(
     }
 
 
-def run() -> None:
-    args = _parse_args()
-    pygame.init()
+def run(
+    host: str | None = None,
+    port: int | None = None,
+    name: str | None = None,
+    *,
+    manage_pygame: bool = True,
+) -> None:
+    if manage_pygame:
+        args = _parse_args()
+        host = host or args.host
+        port = port or args.port
+        name = name or args.name
+        pygame.init()
+    elif host is None or port is None or name is None:
+        raise ValueError(
+            "host, port et name sont requis quand Pygame est gere par l'appelant."
+        )
+    if host is None or port is None or name is None:
+        raise ValueError("host, port et name doivent etre renseignes.")
+
     screen = pygame.display.set_mode((WIDTH, HEIGHT))
     pygame.display.set_caption("BeatForge - Multijoueur")
     clock = pygame.time.Clock()
@@ -139,11 +156,11 @@ def run() -> None:
     small_font = pygame.font.SysFont("arial", 16)
     title_font = pygame.font.SysFont("arial", 38, bold=True)
 
-    network = NetworkWorker(args.host, args.port, args.name)
+    network = NetworkWorker(host, port, name)
     network.start()
 
     state = "connecting"
-    status = f"Connexion a {args.host}:{args.port}..."
+    status = f"Connexion a {host}:{port}..."
     level: dict[str, Any] | None = None
     audio_path: str | None = None
     players: dict[str, dict[str, Any]] = {}
@@ -160,10 +177,11 @@ def run() -> None:
     audio_error: str | None = None
 
     try:
-        try:
-            pygame.mixer.init()
-        except pygame.error as error:
-            audio_error = str(error)
+        if pygame.mixer.get_init() is None:
+            try:
+                pygame.mixer.init()
+            except pygame.error as error:
+                audio_error = str(error)
 
         while running:
             now = time.monotonic()
@@ -384,7 +402,8 @@ def run() -> None:
                             border_radius=6,
                         )
 
-                own_score = players.get(local_player_id or "", {}).get("score", {})
+                own_player = players.get(local_player_id or "") or {}
+                own_score = own_player.get("score") or {}
                 score_value = own_score.get("score", score)
                 score_line = font.render(
                     f"Score {score_value}  Precision {hits}/{len(notes)}"
@@ -437,7 +456,8 @@ def run() -> None:
             clock.tick(60)
     finally:
         network.stop()
-        pygame.quit()
+        if manage_pygame:
+            pygame.quit()
 
 
 if __name__ == "__main__":

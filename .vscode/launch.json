@@ -1,0 +1,13 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "BeatForge — menu principal",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${workspaceFolder}/SAE-Semestre-5/project/main.py",
+      "cwd": "${workspaceFolder}/SAE-Semestre-5/project",
+      "console": "integratedTerminal"
+    }
+  ]
+}

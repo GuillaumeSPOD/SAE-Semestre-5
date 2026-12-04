@@ -185,7 +185,15 @@ class GameHost:
                 "room_name": self.room_name,
             })
             await self._send(peer, {"type": "LEVEL", "level": self.level})
-            await self._send_audio(peer)
+            audio_response = await asyncio.wait_for(
+                read_message(reader), timeout=10
+            )
+            if audio_response.get("audio_hash") != self.level["audio_hash"]:
+                raise ValueError("Hash audio annonce invalide.")
+            if audio_response.get("type") == "AUDIO_REQUEST":
+                await self._send_audio(peer)
+            elif audio_response.get("type") != "AUDIO_CACHED":
+                raise ValueError("Reponse de cache audio inattendue.")
             await self._broadcast_players()
             await self.events.put({"type": "PLAYER_JOINED", "player": self._public_player(peer)})
 

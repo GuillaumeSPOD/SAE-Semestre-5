@@ -194,6 +194,7 @@ VISUALIZER_SMOOTHING = 0.20
 # ============================================================
 
 STATE_MAIN_MENU = "main_menu"
+STATE_MULTIPLAYER_SETUP = "multiplayer_setup"
 STATE_LEVEL_SELECT = "level_select"
 STATE_SONG_SELECT = "song_select"
 STATE_SETTINGS = "settings"
@@ -212,10 +213,15 @@ main_menu_index = 0
 
 MAIN_MENU_OPTIONS = [
     "Jouer",
+    "Multijoueur",
     "Importer un WAV",
     "Paramètres",
     "Quitter"
 ]
+multiplayer_host = os.environ.get("GAME_SERVER_HOST", "10.1.136.50")
+multiplayer_name = os.environ.get("PLAYER_NAME", "Joueur")
+multiplayer_field = 0
+multiplayer_error = ""
 
 levels = []
 
@@ -2681,36 +2687,45 @@ def draw_main_menu():
     play_rect = draw_button(
         "Jouer",
         WIDTH // 2,
-        250,
+        220,
         selected=(
             main_menu_index == 0
+        )
+    )
+
+    multiplayer_rect = draw_button(
+        "Multijoueur",
+        WIDTH // 2,
+        285,
+        selected=(
+            main_menu_index == 1
         )
     )
 
     import_rect = draw_button(
         "Importer un WAV",
         WIDTH // 2,
-        320,
+        350,
         selected=(
-            main_menu_index == 1
+            main_menu_index == 2
         )
     )
 
     settings_rect = draw_button(
         "Parametres",
         WIDTH // 2,
-        390,
+        415,
         selected=(
-            main_menu_index == 2
+            main_menu_index == 3
         )
     )
 
     quit_rect = draw_button(
         "Quitter",
         WIDTH // 2,
-        460,
+        480,
         selected=(
-            main_menu_index == 3
+            main_menu_index == 4
         )
     )
 
@@ -2725,16 +2740,92 @@ def draw_main_menu():
         (
             WIDTH // 2
             - controls.get_width() // 2,
-            550
+            565
         )
     )
 
     return (
         play_rect,
+        multiplayer_rect,
         import_rect,
         settings_rect,
         quit_rect
     )
+
+
+def draw_multiplayer_setup():
+    screen.fill(BACKGROUND_COLOR)
+    draw_centered_text("Partie multijoueur", font_big, 90)
+    draw_centered_text(
+        "Tab pour choisir un champ, puis saisissez le texte",
+        font_small,
+        165,
+        TEXT_SECONDARY,
+    )
+
+    fields = (
+        ("Adresse du serveur", multiplayer_host, 0),
+        ("Pseudo", multiplayer_name, 1),
+    )
+    field_rects = []
+    for label, value, index in fields:
+        y = 235 + index * 115
+        label_surface = font_small.render(label, True, TEXT_SECONDARY)
+        screen.blit(label_surface, (240, y - 28))
+        rect = pygame.Rect(240, y, 520, 54)
+        color = BUTTON_HOVER_COLOR if multiplayer_field == index else BUTTON_COLOR
+        pygame.draw.rect(screen, color, rect, border_radius=8)
+        pygame.draw.rect(screen, (130, 140, 175), rect, 2, border_radius=8)
+        value_surface = font.render(value, True, TEXT_COLOR)
+        screen.blit(value_surface, (rect.x + 14, rect.y + 13))
+        field_rects.append(rect)
+
+    draw_centered_text(
+        "Entree pour se connecter | Echap pour revenir",
+        font_small,
+        505,
+        TEXT_SECONDARY,
+    )
+    if multiplayer_error:
+        draw_centered_text(multiplayer_error, font_small, 555, INVALID_COLOR)
+    return field_rects
+
+
+def launch_multiplayer():
+    global screen
+    global game_state
+    global multiplayer_error
+
+    host = multiplayer_host.strip()
+    name = multiplayer_name.strip()
+    if not host:
+        multiplayer_error = "Saisissez l'adresse du serveur."
+        return
+    if not name or len(name) > 24:
+        multiplayer_error = "Le pseudo doit contenir 1 a 24 caracteres."
+        return
+
+    pygame.key.stop_text_input()
+    try:
+        from config import TCP_PORT
+        from play import run as run_multiplayer
+
+        run_multiplayer(
+            host=host,
+            port=TCP_PORT,
+            name=name,
+            manage_pygame=False,
+        )
+        game_state = STATE_MAIN_MENU
+        multiplayer_error = ""
+    except (ImportError, OSError, ValueError, pygame.error) as error:
+        multiplayer_error = f"Impossible de lancer le multijoueur : {error}"
+        game_state = STATE_MULTIPLAYER_SETUP
+    finally:
+        screen = pygame.display.set_mode((WIDTH, HEIGHT))
+        pygame.display.set_caption("Music Dodge")
+        if game_state == STATE_MULTIPLAYER_SETUP:
+            pygame.key.start_text_input()
 
 
 def draw_song_select():
@@ -3203,9 +3294,16 @@ while running:
 
                     elif main_menu_index == 1:
 
-                        import_wav_from_dialog()
+                        multiplayer_field = 0
+                        multiplayer_error = ""
+                        game_state = STATE_MULTIPLAYER_SETUP
+                        pygame.key.start_text_input()
 
                     elif main_menu_index == 2:
+
+                        import_wav_from_dialog()
+
+                    elif main_menu_index == 3:
 
                         settings_index = 0
                         game_state = STATE_SETTINGS
@@ -3213,6 +3311,29 @@ while running:
                     else:
 
                         running = False
+
+        elif game_state == STATE_MULTIPLAYER_SETUP:
+
+            if event.type == pygame.TEXTINPUT:
+                if multiplayer_field == 0:
+                    multiplayer_host = (multiplayer_host + event.text)[:255]
+                else:
+                    multiplayer_name = (multiplayer_name + event.text)[:24]
+
+            elif event.type == pygame.KEYDOWN:
+                if event.key == pygame.K_ESCAPE:
+                    pygame.key.stop_text_input()
+                    game_state = STATE_MAIN_MENU
+                    multiplayer_error = ""
+                elif event.key == pygame.K_TAB:
+                    multiplayer_field = 1 - multiplayer_field
+                elif event.key == pygame.K_BACKSPACE:
+                    if multiplayer_field == 0:
+                        multiplayer_host = multiplayer_host[:-1]
+                    else:
+                        multiplayer_name = multiplayer_name[:-1]
+                elif event.key == pygame.K_RETURN:
+                    launch_multiplayer()
 
         # ====================================================
         # SÉLECTION NIVEAU
@@ -3447,7 +3568,13 @@ while running:
 
     if game_state == STATE_MAIN_MENU:
 
-        play_rect, import_rect, settings_rect, quit_rect = (
+        (
+            play_rect,
+            multiplayer_rect,
+            import_rect,
+            settings_rect,
+            quit_rect,
+        ) = (
             draw_main_menu()
         )
 
@@ -3467,6 +3594,12 @@ while running:
 
                     open_song_library()
 
+                elif multiplayer_rect.collidepoint(event.pos):
+                    multiplayer_field = 0
+                    multiplayer_error = ""
+                    game_state = STATE_MULTIPLAYER_SETUP
+                    pygame.key.start_text_input()
+
                 elif quit_rect.collidepoint(
                     event.pos
                 ):
@@ -3485,6 +3618,17 @@ while running:
 
                     settings_index = 0
                     game_state = STATE_SETTINGS
+
+    elif game_state == STATE_MULTIPLAYER_SETUP:
+
+        multiplayer_field_rects = draw_multiplayer_setup()
+        for event in events:
+            if event.type != pygame.MOUSEBUTTONDOWN or event.button != 1:
+                continue
+            for index, rect in enumerate(multiplayer_field_rects):
+                if rect.collidepoint(event.pos):
+                    multiplayer_field = index
+                    break
 
     elif game_state == STATE_SONG_SELECT:
 

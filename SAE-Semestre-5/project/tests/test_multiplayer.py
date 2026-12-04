@@ -3,6 +3,7 @@ import hashlib
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from network.client import GameClient
 from network.host import GameHost
@@ -98,6 +99,25 @@ class MultiplayerTests(unittest.IsolatedAsyncioTestCase):
         finally:
             for client in clients:
                 await client.close()
+            await host.close()
+
+    async def test_cached_audio_is_not_transferred_again(self):
+        host = GameHost(
+            self.level,
+            host="127.0.0.1",
+            port=0,
+            audio_path=self.audio_path,
+        )
+        await host.start()
+        client = GameClient(self.root / "cached_songs")
+        try:
+            with patch.object(host, "_send_audio", wraps=host._send_audio) as send_audio:
+                await client.connect("127.0.0.1", "Alice", host.port)
+                await client.close()
+                await client.connect("127.0.0.1", "Alice", host.port)
+                self.assertEqual(send_audio.await_count, 1)
+        finally:
+            await client.close()
             await host.close()
 
     async def test_rejects_players_over_configured_limit(self):

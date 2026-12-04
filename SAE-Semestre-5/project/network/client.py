@@ -50,12 +50,33 @@ class GameClient:
                 raise ConnectionError("Le niveau de la partie n'a pas ete recu.")
             self.level = level_message.get("level")
             validate_level(self.level)
-            self.audio_path = await self._receive_audio()
+            cached_audio = self._find_cached_audio(self.level["audio_hash"])
+            await self._send({
+                "type": "AUDIO_CACHED" if cached_audio else "AUDIO_REQUEST",
+                "audio_hash": self.level["audio_hash"],
+            })
+            self.audio_path = (
+                cached_audio if cached_audio else await self._receive_audio()
+            )
         except BaseException:
             await self.close()
             raise
         self._receive_task = asyncio.create_task(self._receive_messages())
         return welcome
+
+    def _find_cached_audio(self, audio_hash: str) -> Path | None:
+        for path in self.audio_dir.glob(f"{audio_hash}.*"):
+            if path.suffix.lower() not in {".mp3", ".wav", ".ogg"}:
+                continue
+            if not path.is_file():
+                continue
+            digest = hashlib.sha256()
+            with path.open("rb") as audio_file:
+                while chunk := audio_file.read(1024 * 1024):
+                    digest.update(chunk)
+            if digest.hexdigest() == audio_hash:
+                return path
+        return None
 
     async def ready(self) -> None:
         await self._send({"type": "READY"})
