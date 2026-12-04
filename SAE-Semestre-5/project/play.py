@@ -547,6 +547,12 @@ def run(
             clock.tick(60)
     finally:
         network.stop()
+        if pygame.mixer.get_init() is not None:
+            pygame.mixer.music.stop()
+            try:
+                pygame.mixer.music.unload()
+            except pygame.error:
+                pass
         if manage_pygame:
             pygame.quit()
 

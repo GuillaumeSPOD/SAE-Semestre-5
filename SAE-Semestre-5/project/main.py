@@ -2805,6 +2805,12 @@ def launch_multiplayer():
         multiplayer_error = "Le pseudo doit contenir 1 a 24 caracteres."
         return
 
+    stop_music()
+    try:
+        pygame.mixer.music.unload()
+    except pygame.error:
+        pass
+
     pygame.key.stop_text_input()
     try:
         from config import TCP_PORT
