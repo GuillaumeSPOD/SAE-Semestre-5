@@ -6,7 +6,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from network.client import GameClient
-from network.host import GameHost
+from network.host import GameHost, GameRoomManager
 
 
 SAMPLE_LEVEL = {
@@ -119,6 +119,119 @@ class MultiplayerTests(unittest.IsolatedAsyncioTestCase):
         finally:
             await client.close()
             await host.close()
+
+    async def test_host_accepts_new_match_after_all_players_leave(self):
+        host = GameHost(
+            self.level,
+            host="127.0.0.1",
+            port=0,
+            audio_path=self.audio_path,
+        )
+        await host.start()
+        clients = [
+            GameClient(self.root / "alice_songs"),
+            GameClient(self.root / "bob_songs"),
+        ]
+        try:
+            for client, name in zip(clients, ("Alice", "Bob")):
+                await client.connect("127.0.0.1", name, host.port)
+            for client in clients:
+                await client.ready()
+            for client in clients:
+                await next_event(client, "START")
+            for client in clients:
+                await client.finish(100, 0.9, 2)
+            for client in clients:
+                await next_event(client, "RESULTS")
+                await client.close()
+
+            async def wait_for_room_reset():
+                while host.metrics_snapshot()["game_started"]:
+                    await asyncio.sleep(0.01)
+
+            await asyncio.wait_for(wait_for_room_reset(), timeout=2)
+
+            for client, name in zip(clients, ("Cara", "Dan")):
+                await client.connect("127.0.0.1", name, host.port)
+            for client in clients:
+                await client.ready()
+            for client in clients:
+                await next_event(client, "START")
+        finally:
+            for client in clients:
+                await client.close()
+            await host.close()
+
+    async def test_room_manager_accepts_match_while_another_is_running(self):
+        manager = GameRoomManager(
+            self.level,
+            host="127.0.0.1",
+            port=0,
+            audio_path=self.audio_path,
+            min_players=2,
+            max_players=4,
+        )
+        await manager.start()
+        clients = [
+            GameClient(self.root / f"room_player_{index}")
+            for index in range(4)
+        ]
+        try:
+            await clients[0].connect("127.0.0.1", "Alice", manager.port)
+            await clients[1].connect("127.0.0.1", "Bob", manager.port)
+            await clients[0].ready()
+            await clients[1].ready()
+            await next_event(clients[0], "START")
+            await next_event(clients[1], "START")
+
+            rooms = await GameClient.list_rooms("127.0.0.1", manager.port)
+            self.assertEqual(len(rooms), 1)
+            self.assertEqual(rooms[0]["room_id"], "room-2")
+
+            await clients[2].connect(
+                "127.0.0.1", "Cara", manager.port,
+                room_id=rooms[0]["room_id"],
+            )
+            await clients[3].connect(
+                "127.0.0.1", "Dan", manager.port,
+                room_id=rooms[0]["room_id"],
+            )
+            await clients[2].ready()
+            await clients[3].ready()
+            await next_event(clients[2], "START")
+            await next_event(clients[3], "START")
+
+            self.assertEqual(len(manager._rooms), 2)
+            self.assertEqual(manager.metrics_snapshot()["game_started"], 2)
+            self.assertEqual(manager.metrics_snapshot()["players_connected"], 4)
+        finally:
+            for client in clients:
+                await client.close()
+            await manager.close()
+
+    async def test_room_list_shows_players_in_waiting_room(self):
+        manager = GameRoomManager(
+            self.level,
+            host="127.0.0.1",
+            port=0,
+            audio_path=self.audio_path,
+        )
+        await manager.start()
+        client = GameClient(self.root / "listed_player")
+        try:
+            rooms = await GameClient.list_rooms("127.0.0.1", manager.port)
+            await client.connect(
+                "127.0.0.1", "Bob", manager.port,
+                room_id=rooms[0]["room_id"],
+            )
+            updated_rooms = await GameClient.list_rooms(
+                "127.0.0.1", manager.port
+            )
+            self.assertEqual(updated_rooms[0]["players"], ["Bob"])
+            self.assertEqual(updated_rooms[0]["player_count"], 1)
+        finally:
+            await client.close()
+            await manager.close()
 
     async def test_rejects_players_over_configured_limit(self):
         host = GameHost(

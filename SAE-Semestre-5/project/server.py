@@ -9,7 +9,7 @@ from pathlib import Path
 
 from config import SONGS_DIR, TCP_PORT
 from data import db, repo
-from network.host import GameHost
+from network.host import GameRoomManager
 
 _METRIC_DESCRIPTIONS = {
     "beatforge_server_up": (
@@ -22,7 +22,7 @@ _METRIC_DESCRIPTIONS = {
         "Number of connected players ready to start.", "gauge", "players_ready"
     ),
     "beatforge_game_started": (
-        "Whether the game has started.", "gauge", "game_started"
+        "Number of game rooms currently in progress.", "gauge", "game_started"
     ),
     "beatforge_games_started_total": (
         "Number of games started by this server process.", "counter",
@@ -158,7 +158,7 @@ def load_game_from_library(
     return network_level, audio_path
 
 
-def render_prometheus_metrics(game_host: GameHost) -> bytes:
+def render_prometheus_metrics(game_host: GameRoomManager) -> bytes:
     snapshot = game_host.metrics_snapshot()
     lines = []
     for metric, (description, metric_type, snapshot_key) in (
@@ -228,7 +228,7 @@ async def run_server() -> None:
             difficulty=_optional_integer_setting("GAME_DIFFICULTY"),
         )
 
-    game_host = GameHost(
+    game_host = GameRoomManager(
         level,
         host=os.environ.get("GAME_HOST", "0.0.0.0"),
         port=_integer_setting("GAME_PORT", TCP_PORT),

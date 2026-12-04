@@ -29,7 +29,11 @@ class GameClient:
         self._send_lock = asyncio.Lock()
 
     async def connect(
-        self, host: str, player_name: str, port: int = TCP_PORT
+        self,
+        host: str,
+        player_name: str,
+        port: int = TCP_PORT,
+        room_id: str | None = None,
     ) -> dict[str, Any]:
         if self.writer is not None:
             raise RuntimeError("Le client est deja connecte.")
@@ -37,7 +41,11 @@ class GameClient:
             raise ValueError("Pseudo invalide.")
         self.reader, self.writer = await asyncio.open_connection(host, port)
         try:
-            await self._send({"type": "HELLO", "name": player_name.strip()})
+            await self._send({
+                "type": "HELLO",
+                "name": player_name.strip(),
+                "room_id": room_id,
+            })
             welcome = await asyncio.wait_for(read_message(self.reader), timeout=10)
             if welcome["type"] == "ERROR":
                 raise ConnectionError(welcome.get("message", "Connexion refusee."))
@@ -63,6 +71,27 @@ class GameClient:
             raise
         self._receive_task = asyncio.create_task(self._receive_messages())
         return welcome
+
+    @staticmethod
+    async def list_rooms(host: str, port: int = TCP_PORT) -> list[dict[str, Any]]:
+        reader, writer = await asyncio.wait_for(
+            asyncio.open_connection(host, port), timeout=10
+        )
+        try:
+            writer.write(encode_message({"type": "LIST_ROOMS"}))
+            await writer.drain()
+            response = await asyncio.wait_for(read_message(reader), timeout=10)
+            if response["type"] == "ERROR":
+                raise ConnectionError(response.get("message", "Liste des salons indisponible."))
+            if response["type"] != "ROOMS":
+                raise ConnectionError("Reponse ROOMS attendue.")
+            rooms = response.get("rooms")
+            if not isinstance(rooms, list):
+                raise ConnectionError("Liste de salons invalide.")
+            return rooms
+        finally:
+            writer.close()
+            await writer.wait_closed()
 
     def _find_cached_audio(self, audio_hash: str) -> Path | None:
         for path in self.audio_dir.glob(f"{audio_hash}.*"):

@@ -39,6 +39,7 @@ class NetworkWorker:
         self.stop_requested = threading.Event()
         self.loop: asyncio.AbstractEventLoop | None = None
         self.client: GameClient | None = None
+        self.room_selection: queue.Queue[str | None] = queue.Queue()
         self.thread = threading.Thread(target=self._run, daemon=True)
 
     def start(self) -> None:
@@ -46,6 +47,7 @@ class NetworkWorker:
 
     def stop(self) -> None:
         self.stop_requested.set()
+        self.room_selection.put(None)
         if self.loop is not None:
             self.loop.call_soon_threadsafe(lambda: None)
         if self.thread.is_alive():
@@ -68,6 +70,12 @@ class NetworkWorker:
 
         future.add_done_callback(report_failure)
 
+    def select_room(self, room_id: str) -> None:
+        self.room_selection.put(room_id)
+
+    def refresh_rooms(self) -> None:
+        self.room_selection.put("__refresh__")
+
     def _run(self) -> None:
         asyncio.run(self._run_async())
 
@@ -75,8 +83,21 @@ class NetworkWorker:
         self.loop = asyncio.get_running_loop()
         self.client = GameClient()
         try:
+            rooms = await GameClient.list_rooms(self.host, self.port)
+            self.messages.put({"type": "ROOMS", "rooms": rooms})
+            selected_room_id = None
+            while selected_room_id is None:
+                selection = await asyncio.to_thread(self.room_selection.get)
+                if selection is None or self.stop_requested.is_set():
+                    return
+                if selection == "__refresh__":
+                    rooms = await GameClient.list_rooms(self.host, self.port)
+                    self.messages.put({"type": "ROOMS", "rooms": rooms})
+                    continue
+                selected_room_id = selection
             welcome = await self.client.connect(
-                self.host, self.name, port=self.port
+                self.host, self.name, port=self.port,
+                room_id=selected_room_id,
             )
             self.messages.put({
                 "type": "CONNECTED",
@@ -159,8 +180,10 @@ def run(
     network = NetworkWorker(host, port, name)
     network.start()
 
-    state = "connecting"
-    status = f"Connexion a {host}:{port}..."
+    state = "selecting_room"
+    status = f"Recherche des salons sur {host}:{port}..."
+    rooms: list[dict[str, Any]] = []
+    selected_room_index = 0
     level: dict[str, Any] | None = None
     audio_path: str | None = None
     players: dict[str, dict[str, Any]] = {}
@@ -191,6 +214,30 @@ def run(
                 elif event.type == pygame.KEYDOWN:
                     if event.key == pygame.K_ESCAPE:
                         running = False
+                    elif state == "select_room" and event.key in {
+                        pygame.K_UP, pygame.K_w
+                    } and rooms:
+                        selected_room_index = (
+                            selected_room_index - 1
+                        ) % len(rooms)
+                    elif state == "select_room" and event.key in {
+                        pygame.K_DOWN, pygame.K_s
+                    } and rooms:
+                        selected_room_index = (
+                            selected_room_index + 1
+                        ) % len(rooms)
+                    elif state == "select_room" and event.key == pygame.K_r:
+                        network.refresh_rooms()
+                        status = "Actualisation des salons..."
+                    elif (
+                        state == "select_room"
+                        and event.key == pygame.K_RETURN
+                        and rooms
+                    ):
+                        selected_room = rooms[selected_room_index]
+                        network.select_room(selected_room["room_id"])
+                        state = "joining_room"
+                        status = f"Connexion au salon {selected_room['room_id']}..."
                     elif state == "lobby" and event.key == pygame.K_RETURN:
                         network.send("ready")
                         status = "Pret. En attente des autres joueurs..."
@@ -228,7 +275,17 @@ def run(
                     break
 
                 kind = message["type"]
-                if kind == "CONNECTED":
+                if kind == "ROOMS":
+                    rooms = message["rooms"]
+                    selected_room_index = min(
+                        selected_room_index, max(0, len(rooms) - 1)
+                    )
+                    state = "select_room"
+                    status = (
+                        "Choisissez un salon avec Haut/Bas puis Entree."
+                        if rooms else "Aucun salon disponible."
+                    )
+                elif kind == "CONNECTED":
                     level = message["level"]
                     audio_path = message["audio_path"]
                     local_player_id = message["welcome"]["player_id"]
@@ -340,7 +397,39 @@ def run(
             status_surface = font.render(status, True, (190, 200, 220))
             screen.blit(status_surface, (34, 82))
 
-            if state in {"lobby", "connecting"}:
+            if state == "select_room":
+                screen.blit(
+                    font.render("Salons disponibles", True, (255, 255, 255)),
+                    (70, 165),
+                )
+                for index, room in enumerate(rooms):
+                    players_in_room = ", ".join(room.get("players", [])) or "aucun joueur"
+                    line = (
+                        f"{room['room_id']} - "
+                        f"{room['player_count']}/{room['max_players']} joueurs - "
+                        f"{players_in_room}"
+                    )
+                    color = (
+                        (255, 220, 90)
+                        if index == selected_room_index
+                        else (180, 220, 255)
+                    )
+                    screen.blit(
+                        small_font.render(line, True, color),
+                        (90, 215 + index * 36),
+                    )
+                screen.blit(
+                    small_font.render(
+                        "Haut/Bas choisir | Entree rejoindre | R actualiser | Echap annuler",
+                        True,
+                        (170, 175, 195),
+                    ),
+                    (70, 590),
+                )
+
+            elif state in {
+                "lobby", "connecting", "selecting_room", "joining_room"
+            }:
                 screen.blit(
                     font.render("Joueurs connectes", True, (255, 255, 255)),
                     (70, 165),

@@ -42,6 +42,7 @@ class GameHost:
         audio_path: str | Path,
         min_players: int = 2,
         max_players: int = 8,
+        room_id: str = "room-1",
     ) -> None:
         if (
             isinstance(min_players, bool)
@@ -67,6 +68,7 @@ class GameHost:
         self.host = host
         self.port = port
         self.room_name = room_name
+        self.room_id = room_id
         self.min_players = min_players
         self.max_players = max_players
         self.events: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
@@ -76,6 +78,7 @@ class GameHost:
         self._finished_scores: dict[str, dict[str, Any]] = {}
         self._results_sent = False
         self._game_started = False
+        self._games_started_total = 0
         self._connections_total = 0
         self._score_updates_total = 0
         self._finished_players_total = 0
@@ -101,7 +104,7 @@ class GameHost:
             "players_connected": len(self._peers),
             "players_ready": sum(peer.ready for peer in self._peers.values()),
             "game_started": int(self._game_started),
-            "games_started_total": int(self._game_started),
+            "games_started_total": self._games_started_total,
             "connections_total": self._connections_total,
             "score_updates_total": self._score_updates_total,
             "players_finished_total": self._finished_players_total,
@@ -153,6 +156,7 @@ class GameHost:
         if any(not peer.ready for peer in self._peers.values()):
             raise RuntimeError("Tous les joueurs doivent etre prets.")
         self._game_started = True
+        self._games_started_total += 1
         self._participants = {
             peer.player_id: peer.name for peer in self._peers.values()
         }
@@ -161,11 +165,15 @@ class GameHost:
         await self.events.put(message)
 
     async def _handle_connection(
-        self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
+        self,
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+        hello: dict[str, Any] | None = None,
     ) -> None:
         peer: _Peer | None = None
         try:
-            hello = await asyncio.wait_for(read_message(reader), timeout=10)
+            if hello is None:
+                hello = await asyncio.wait_for(read_message(reader), timeout=10)
             if hello["type"] != "HELLO":
                 raise ValueError("Le premier message doit etre HELLO.")
             if self._game_started:
@@ -183,6 +191,7 @@ class GameHost:
                 "player_id": peer.player_id,
                 "players": self.players,
                 "room_name": self.room_name,
+                "room_id": self.room_id,
             })
             await self._send(peer, {"type": "LEVEL", "level": self.level})
             audio_response = await asyncio.wait_for(
@@ -233,9 +242,19 @@ class GameHost:
                     "name": peer.name,
                 })
                 await self._publish_results_if_finished()
+                self._reset_room_if_empty()
             elif peer is None:
                 writer.close()
                 await writer.wait_closed()
+
+    def _reset_room_if_empty(self) -> None:
+        if not self._game_started or self._peers or not self._results_sent:
+            return
+        self._participants.clear()
+        self._finished_scores.clear()
+        self._scores_by_player.clear()
+        self._results_sent = False
+        self._game_started = False
 
     async def _handle_message(self, peer: _Peer, message: dict[str, Any]) -> None:
         kind = message["type"]
@@ -386,6 +405,205 @@ class GameHost:
             "finished": peer.finished,
             "score": peer.score,
         }
+
+
+class GameRoomManager:
+    """Route clients into independent lobbies so games can run concurrently."""
+
+    def __init__(
+        self,
+        level: dict[str, Any],
+        host: str = "0.0.0.0",
+        port: int = TCP_PORT,
+        room_name: str = "BeatForge",
+        *,
+        audio_path: str | Path,
+        min_players: int = 2,
+        max_players: int = 8,
+    ) -> None:
+        self.level = level
+        self.host = host
+        self.port = port
+        self.room_name = room_name
+        self.audio_path = Path(audio_path)
+        self.min_players = min_players
+        self.max_players = max_players
+        self._server: asyncio.Server | None = None
+        self._rooms: list[GameHost] = []
+        self._rooms_lock = asyncio.Lock()
+        self._room_number = 0
+        self._new_room()
+
+    def _new_room(self) -> GameHost:
+        self._room_number += 1
+        room = GameHost(
+            self.level,
+            host=self.host,
+            port=self.port,
+            room_name=self.room_name,
+            audio_path=self.audio_path,
+            min_players=self.min_players,
+            max_players=self.max_players,
+            room_id=f"room-{self._room_number}",
+        )
+        self._rooms.append(room)
+        return room
+
+    async def start(self) -> None:
+        if self._server is not None:
+            raise RuntimeError("Le serveur est deja demarre.")
+        self._server = await asyncio.start_server(
+            self._handle_connection, self.host, self.port
+        )
+        self.port = int(self._server.sockets[0].getsockname()[1])
+
+    async def close(self) -> None:
+        if self._server is not None:
+            self._server.close()
+            await self._server.wait_closed()
+            self._server = None
+        await asyncio.gather(
+            *(room.close() for room in self._rooms),
+            return_exceptions=True,
+        )
+
+    def metrics_snapshot(self) -> dict[str, int | float]:
+        snapshots = [room.metrics_snapshot() for room in self._rooms]
+        scored_players = sum(int(item["scored_players"]) for item in snapshots)
+        weighted_score = sum(
+            float(item["score_average"]) * int(item["scored_players"])
+            for item in snapshots
+        )
+        weighted_accuracy = sum(
+            float(item["accuracy_average"]) * int(item["scored_players"])
+            for item in snapshots
+        )
+        return {
+            "players_connected": sum(
+                int(item["players_connected"]) for item in snapshots
+            ),
+            "players_ready": sum(int(item["players_ready"]) for item in snapshots),
+            "game_started": sum(int(item["game_started"]) for item in snapshots),
+            "games_started_total": sum(
+                int(item["games_started_total"]) for item in snapshots
+            ),
+            "connections_total": sum(
+                int(item["connections_total"]) for item in snapshots
+            ),
+            "score_updates_total": sum(
+                int(item["score_updates_total"]) for item in snapshots
+            ),
+            "players_finished_total": sum(
+                int(item["players_finished_total"]) for item in snapshots
+            ),
+            "scored_players": scored_players,
+            "score_average": weighted_score / scored_players if scored_players else 0.0,
+            "score_max": max(
+                (int(item["score_max"]) for item in snapshots), default=0
+            ),
+            "accuracy_average": (
+                weighted_accuracy / scored_players if scored_players else 0.0
+            ),
+            "max_combo": max(
+                (int(item["max_combo"]) for item in snapshots), default=0
+            ),
+        }
+
+    async def _handle_connection(
+        self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
+    ) -> None:
+        try:
+            request = await asyncio.wait_for(read_message(reader), timeout=10)
+            if request.get("type") == "LIST_ROOMS":
+                async with self._rooms_lock:
+                    rooms = self._list_joinable_rooms()
+                await GameHost._send_raw(
+                    writer, {"type": "ROOMS", "rooms": rooms}
+                )
+                writer.close()
+                await writer.wait_closed()
+                return
+            if request.get("type") != "HELLO":
+                raise ValueError("Le premier message doit etre HELLO ou LIST_ROOMS.")
+            async with self._rooms_lock:
+                requested_room_id = request.get("room_id")
+                if requested_room_id is None:
+                    room = next(
+                        (
+                            candidate for candidate in self._rooms
+                            if not candidate._game_started
+                            and len(candidate._peers) < candidate.max_players
+                        ),
+                        None,
+                    )
+                else:
+                    room = next(
+                        (
+                            candidate for candidate in self._rooms
+                            if candidate.room_id == requested_room_id
+                            and not candidate._game_started
+                            and len(candidate._peers) < candidate.max_players
+                        ),
+                        None,
+                    )
+                if room is None and requested_room_id is None:
+                    room = self._new_room()
+            if room is None:
+                await GameHost._send_raw(
+                    writer,
+                    {
+                        "type": "ERROR",
+                        "message": "Ce salon n'existe plus, est complet ou la partie a commence.",
+                    },
+                )
+                writer.close()
+                await writer.wait_closed()
+                return
+            await room._handle_connection(reader, writer, request)
+        except (asyncio.IncompleteReadError, ConnectionError):
+            writer.close()
+            await writer.wait_closed()
+        except ValueError as error:
+            try:
+                await GameHost._send_raw(
+                    writer, {"type": "ERROR", "message": str(error)}
+                )
+            except (ConnectionError, asyncio.IncompleteReadError):
+                pass
+            writer.close()
+            await writer.wait_closed()
+        except asyncio.TimeoutError:
+            try:
+                await GameHost._send_raw(
+                    writer, {"type": "ERROR", "message": "Connexion expiree."}
+                )
+            except (ConnectionError, asyncio.IncompleteReadError):
+                pass
+            writer.close()
+            await writer.wait_closed()
+
+    def _list_joinable_rooms(self) -> list[dict[str, Any]]:
+        rooms = [
+            {
+                "room_id": room.room_id,
+                "name": room.room_name,
+                "players": [player["name"] for player in room.players],
+                "player_count": len(room._peers),
+                "max_players": room.max_players,
+            }
+            for room in self._rooms
+            if not room._game_started and len(room._peers) < room.max_players
+        ]
+        if not rooms:
+            room = self._new_room()
+            rooms.append({
+                "room_id": room.room_id,
+                "name": room.room_name,
+                "players": [],
+                "player_count": 0,
+                "max_players": room.max_players,
+            })
+        return rooms
 
 
 def _validate_score(score: Any, accuracy: Any, max_combo: Any) -> dict[str, int | float]:
