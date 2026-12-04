@@ -507,7 +507,9 @@ def run(
                 )
                 live_players = sorted(
                     players.values(),
-                    key=lambda player: player.get("score", {}).get("score", 0),
+                    key=lambda player: (player.get("score") or {}).get(
+                        "score", 0
+                    ),
                     reverse=True,
                 )
                 for index, player in enumerate(live_players):

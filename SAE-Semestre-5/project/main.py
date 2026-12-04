@@ -70,7 +70,7 @@ screen = pygame.display.set_mode(
 )
 
 pygame.display.set_caption(
-    "Music Dodge"
+    "BeatForge"
 )
 
 clock = pygame.time.Clock()
@@ -2823,7 +2823,7 @@ def launch_multiplayer():
         game_state = STATE_MULTIPLAYER_SETUP
     finally:
         screen = pygame.display.set_mode((WIDTH, HEIGHT))
-        pygame.display.set_caption("Music Dodge")
+        pygame.display.set_caption("BeatForge")
         if game_state == STATE_MULTIPLAYER_SETUP:
             pygame.key.start_text_input()
 
