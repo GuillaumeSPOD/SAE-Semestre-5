@@ -175,7 +175,7 @@ def render_prometheus_metrics(game_host: GameRoomManager) -> bytes:
 async def _handle_metrics_connection(
     reader: asyncio.StreamReader,
     writer: asyncio.StreamWriter,
-    game_host: GameHost,
+    game_host: GameRoomManager,
 ) -> None:
     status = "200 OK"
     body = b"ok\n"
