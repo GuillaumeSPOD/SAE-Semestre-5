@@ -7,6 +7,11 @@ from unittest.mock import patch
 
 from network.client import GameClient
 from network.host import GameHost, GameRoomManager
+from network.session import (
+    GameSession,
+    adapt_level_for_main,
+    score_dodge_run,
+)
 
 
 SAMPLE_LEVEL = {
@@ -48,6 +53,35 @@ class MultiplayerTests(unittest.IsolatedAsyncioTestCase):
             **SAMPLE_LEVEL,
             "audio_hash": hashlib.sha256(self.audio_bytes).hexdigest(),
         }
+
+    def test_wire_level_is_adapted_to_main_game_schema(self):
+        adapted = adapt_level_for_main(self.level, self.audio_path)
+        self.assertEqual(adapted["name"], "Test")
+        self.assertEqual(adapted["audio_path"], self.audio_path)
+        self.assertEqual(adapted["data"]["average_bpm"], 120.0)
+        self.assertEqual(adapted["data"]["duration_ms"], 10_000)
+        self.assertEqual(adapted["data"]["columns"], 5)
+        self.assertEqual(
+            adapted["data"]["notes"],
+            [
+                {
+                    "id": 0,
+                    "time_ms": 100,
+                    "column": 0,
+                    "duration_ms": 0,
+                },
+                {
+                    "id": 1,
+                    "time_ms": 200,
+                    "column": 1,
+                    "duration_ms": 50,
+                },
+            ],
+        )
+
+    def test_dodge_game_score_rewards_avoiding_notes(self):
+        self.assertEqual(score_dodge_run(10, 2), (8000, 0.8))
+        self.assertEqual(score_dodge_run(0, 0), (0, 1.0))
 
     async def test_level_score_updates_and_final_ranking(self):
         host = GameHost(
@@ -231,6 +265,38 @@ class MultiplayerTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(updated_rooms[0]["player_count"], 1)
         finally:
             await client.close()
+            await manager.close()
+
+    async def test_game_session_bridges_room_selection_into_main_client(self):
+        manager = GameRoomManager(
+            self.level,
+            host="127.0.0.1",
+            port=0,
+            audio_path=self.audio_path,
+        )
+        await manager.start()
+        session = GameSession("127.0.0.1", "Alice", manager.port)
+        try:
+            session.start()
+            room_message = await asyncio.wait_for(
+                asyncio.to_thread(session.messages.get, True, 3),
+                timeout=4,
+            )
+            self.assertEqual(room_message["type"], "ROOMS")
+            session.select_room(room_message["rooms"][0]["room_id"])
+
+            connected_message = await asyncio.wait_for(
+                asyncio.to_thread(session.messages.get, True, 3),
+                timeout=4,
+            )
+            self.assertEqual(connected_message["type"], "CONNECTED")
+            self.assertEqual(connected_message["level"], self.level)
+            self.assertEqual(
+                Path(connected_message["audio_path"]).read_bytes(),
+                self.audio_bytes,
+            )
+        finally:
+            session.stop()
             await manager.close()
 
     async def test_rejects_players_over_configured_limit(self):

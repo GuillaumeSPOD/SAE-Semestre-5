@@ -2,9 +2,16 @@ import pygame
 import math
 import json
 import os
+import queue
 import sqlite3
 import numpy as np
 from pathlib import Path
+
+from network.session import (
+    GameSession,
+    adapt_level_for_main,
+    score_dodge_run,
+)
 
 
 # ============================================================
@@ -195,6 +202,9 @@ VISUALIZER_SMOOTHING = 0.20
 
 STATE_MAIN_MENU = "main_menu"
 STATE_MULTIPLAYER_SETUP = "multiplayer_setup"
+STATE_MULTIPLAYER_CONNECTING = "multiplayer_connecting"
+STATE_MULTIPLAYER_ROOMS = "multiplayer_rooms"
+STATE_MULTIPLAYER_LOBBY = "multiplayer_lobby"
 STATE_LEVEL_SELECT = "level_select"
 STATE_SONG_SELECT = "song_select"
 STATE_SETTINGS = "settings"
@@ -222,6 +232,18 @@ multiplayer_host = os.environ.get("GAME_SERVER_HOST", "10.1.136.50")
 multiplayer_name = os.environ.get("PLAYER_NAME", "Joueur")
 multiplayer_field = 0
 multiplayer_error = ""
+multiplayer_session = None
+multiplayer_rooms = []
+multiplayer_room_index = 0
+multiplayer_players = {}
+multiplayer_local_player_id = None
+multiplayer_results = []
+multiplayer_active = False
+multiplayer_finish_sent = False
+multiplayer_music_started = False
+multiplayer_combo = 0
+multiplayer_max_combo = 0
+multiplayer_last_score_sent = 0
 
 levels = []
 
@@ -1215,7 +1237,13 @@ def start_level(level):
     reset_level()
 
 
-def reset_level():
+def reset_level(
+    *,
+    start_delay_ms=0,
+    start_audio=True,
+    scheduled_start_ticks=None,
+    prepare_visualizer=True,
+):
 
     global notes
     global average_bpm
@@ -1240,6 +1268,10 @@ def reset_level():
     global r_hold_progress
 
     global game_state
+    global multiplayer_music_started
+    global multiplayer_combo
+    global multiplayer_max_combo
+    global multiplayer_finish_sent
 
     stop_music()
 
@@ -1302,6 +1334,9 @@ def reset_level():
     # --------------------------------------------------------
 
     damage_count = 0
+    multiplayer_combo = 0
+    multiplayer_max_combo = 0
+    multiplayer_finish_sent = False
 
     # --------------------------------------------------------
     # FIN
@@ -1325,20 +1360,25 @@ def reset_level():
     # VISUALISEUR
     # --------------------------------------------------------
 
-    prepare_audio_visualizer(
-        current_level["audio_path"]
-    )
+    if prepare_visualizer:
+        prepare_audio_visualizer(current_level["audio_path"])
 
     # --------------------------------------------------------
     # MUSIQUE
     # --------------------------------------------------------
 
-    play_level_music()
+    if start_audio:
+        play_level_music()
+        multiplayer_music_started = True
+    else:
+        multiplayer_music_started = False
 
     # Très important :
     # la timeline démarre à 0.
     game_start_ticks = (
-        pygame.time.get_ticks()
+        scheduled_start_ticks
+        if scheduled_start_ticks is not None
+        else pygame.time.get_ticks() + start_delay_ms
     )
 
     game_state = STATE_PLAYING
@@ -1963,6 +2003,8 @@ def check_note_collision(
 ):
 
     global damage_count
+    global multiplayer_combo
+    global multiplayer_max_combo
 
     if note[
         "collision_checked"
@@ -1986,6 +2028,11 @@ def check_note_collision(
         note["lane"]
         != player_lane
     ):
+        if multiplayer_active:
+            multiplayer_combo += 1
+            multiplayer_max_combo = max(
+                multiplayer_max_combo, multiplayer_combo
+            )
         return
 
     # Suffisamment haut :
@@ -1994,11 +2041,18 @@ def check_note_collision(
         jump_offset
         >= JUMP_SAFE_HEIGHT
     ):
+        if multiplayer_active:
+            multiplayer_combo += 1
+            multiplayer_max_combo = max(
+                multiplayer_max_combo, multiplayer_combo
+            )
         return
 
     note["hit"] = True
 
     damage_count += 1
+    if multiplayer_active:
+        multiplayer_combo = 0
 
     print(
         "[HIT]",
@@ -2658,7 +2712,30 @@ def draw_game_hud():
         )
     )
 
-    draw_reset_indicator()
+    if multiplayer_active:
+        online_score, _ = score_dodge_run(len(notes), damage_count)
+        score_text = font_small.render(
+            f"Score : {online_score} | Serie : {multiplayer_combo}",
+            True,
+            TEXT_COLOR,
+        )
+        screen.blit(score_text, (20, 100))
+        ordered_players = sorted(
+            multiplayer_players.values(),
+            key=lambda player: (player.get("score") or {}).get("score", 0),
+            reverse=True,
+        )
+        for index, player in enumerate(ordered_players[:5]):
+            stats = player.get("score") or {}
+            line = font_small.render(
+                f"{index + 1}. {player['name']} - "
+                f"{stats.get('score', 0)} pts",
+                True,
+                TEXT_COLOR,
+            )
+            screen.blit(line, (WIDTH - line.get_width() - 20, 58 + index * 25))
+    else:
+        draw_reset_indicator()
 
 
 # ============================================================
@@ -2792,9 +2869,11 @@ def draw_multiplayer_setup():
 
 
 def launch_multiplayer():
-    global screen
     global game_state
     global multiplayer_error
+    global multiplayer_session
+    global multiplayer_rooms
+    global multiplayer_room_index
 
     host = multiplayer_host.strip()
     name = multiplayer_name.strip()
@@ -2806,32 +2885,177 @@ def launch_multiplayer():
         return
 
     stop_music()
-    try:
-        pygame.mixer.music.unload()
-    except pygame.error:
-        pass
-
     pygame.key.stop_text_input()
     try:
         from config import TCP_PORT
-        from play import run as run_multiplayer
 
-        run_multiplayer(
-            host=host,
-            port=TCP_PORT,
-            name=name,
-            manage_pygame=False,
-        )
-        game_state = STATE_MAIN_MENU
+        multiplayer_session = GameSession(host, name, TCP_PORT)
+        multiplayer_session.start()
+        multiplayer_rooms = []
+        multiplayer_room_index = 0
+        game_state = STATE_MULTIPLAYER_CONNECTING
         multiplayer_error = ""
-    except (ImportError, OSError, ValueError, pygame.error) as error:
+    except (ImportError, OSError, ValueError) as error:
         multiplayer_error = f"Impossible de lancer le multijoueur : {error}"
         game_state = STATE_MULTIPLAYER_SETUP
-    finally:
-        screen = pygame.display.set_mode((WIDTH, HEIGHT))
-        pygame.display.set_caption("BeatForge")
-        if game_state == STATE_MULTIPLAYER_SETUP:
+
+
+def leave_multiplayer():
+    global game_state
+    global multiplayer_session
+    global multiplayer_active
+    global multiplayer_music_started
+    global multiplayer_finish_sent
+    global multiplayer_local_player_id
+    global multiplayer_results
+    global multiplayer_players
+    global multiplayer_error
+
+    stop_music()
+    if multiplayer_session is not None:
+        multiplayer_session.stop()
+        multiplayer_session = None
+    multiplayer_active = False
+    multiplayer_music_started = False
+    multiplayer_finish_sent = False
+    multiplayer_local_player_id = None
+    multiplayer_results = []
+    multiplayer_players = {}
+    multiplayer_error = ""
+    game_state = STATE_MAIN_MENU
+
+
+def process_multiplayer_messages():
+    global game_state
+    global multiplayer_session
+    global multiplayer_rooms
+    global multiplayer_room_index
+    global multiplayer_players
+    global multiplayer_local_player_id
+    global multiplayer_results
+    global multiplayer_error
+    global multiplayer_active
+    global current_level
+
+    if multiplayer_session is None:
+        return
+
+    while True:
+        try:
+            message = multiplayer_session.messages.get_nowait()
+        except queue.Empty:
+            return
+
+        kind = message["type"]
+        if kind == "ROOMS":
+            multiplayer_rooms = message["rooms"]
+            multiplayer_room_index = min(
+                multiplayer_room_index, max(0, len(multiplayer_rooms) - 1)
+            )
+            game_state = STATE_MULTIPLAYER_ROOMS
+        elif kind == "CONNECTED":
+            multiplayer_local_player_id = message["welcome"]["player_id"]
+            multiplayer_players = {
+                player["player_id"]: player
+                for player in message["players"]
+            }
+            current_level = adapt_level_for_main(
+                message["level"], message["audio_path"]
+            )
+            prepare_audio_visualizer(current_level["audio_path"])
+            game_state = STATE_MULTIPLAYER_LOBBY
+        elif kind == "PLAYERS":
+            multiplayer_players = {
+                player["player_id"]: player
+                for player in message["players"]
+            }
+        elif kind == "START":
+            if current_level is None:
+                multiplayer_error = "Le serveur a lance la partie sans niveau."
+                leave_multiplayer()
+                return
+            multiplayer_active = True
+            scheduled_start_ticks = (
+                pygame.time.get_ticks()
+                + int(float(message.get("start_in", 2.0)) * 1000)
+            )
+            reset_level(
+                start_audio=False,
+                scheduled_start_ticks=scheduled_start_ticks,
+                prepare_visualizer=False,
+            )
+        elif kind in {"SCORE", "FINISH"}:
+            player_id = message.get("player_id")
+            if player_id:
+                player = multiplayer_players.setdefault(
+                    player_id,
+                    {
+                        "player_id": player_id,
+                        "name": message.get("name", "Joueur"),
+                    },
+                )
+                player["score"] = {
+                    key: message[key]
+                    for key in ("score", "accuracy", "max_combo")
+                    if key in message
+                }
+                player["finished"] = kind == "FINISH"
+        elif kind == "RESULTS":
+            multiplayer_results = message["scores"]
+            game_state = STATE_RESULTS
+        elif kind in {"NETWORK_ERROR", "DISCONNECTED"}:
+            multiplayer_error = message.get("message", "Connexion perdue.")
+            if multiplayer_active:
+                multiplayer_active = False
+                stop_music()
+            multiplayer_session.stop()
+            multiplayer_session = None
+            game_state = STATE_MULTIPLAYER_SETUP
             pygame.key.start_text_input()
+
+
+def draw_multiplayer_rooms():
+    screen.fill(BACKGROUND_COLOR)
+    draw_centered_text("Salons multijoueurs", font_big, 90)
+    draw_centered_text(
+        "Haut/Bas choisir | Entree rejoindre | R actualiser | Echap retour",
+        font_small,
+        155,
+        TEXT_SECONDARY,
+    )
+    for index, room in enumerate(multiplayer_rooms):
+        names = ", ".join(room.get("players", [])) or "aucun joueur"
+        line = (
+            f"{room['room_id']} - {room['player_count']}/"
+            f"{room['max_players']} joueurs - {names}"
+        )
+        draw_centered_text(
+            line,
+            font,
+            235 + index * 52,
+            WARNING_COLOR if index == multiplayer_room_index else TEXT_COLOR,
+        )
+    if multiplayer_error:
+        draw_centered_text(multiplayer_error, font_small, HEIGHT - 70, INVALID_COLOR)
+
+
+def draw_multiplayer_lobby():
+    screen.fill(BACKGROUND_COLOR)
+    draw_centered_text("Salon multijoueur", font_big, 90)
+    draw_centered_text(
+        "Entree : pret | Echap : quitter",
+        font_small,
+        155,
+        TEXT_SECONDARY,
+    )
+    for index, player in enumerate(multiplayer_players.values()):
+        ready = "pret" if player.get("ready") else "en attente"
+        draw_centered_text(
+            f"{player['name']} - {ready}",
+            font,
+            235 + index * 48,
+            TEXT_COLOR,
+        )
 
 
 def draw_song_select():
@@ -3205,24 +3429,51 @@ def draw_results():
         TEXT_SECONDARY
     )
 
-    draw_centered_text(
-        f"Dégâts pris : {damage_count}",
-        font_big,
-        260,
-        TEXT_COLOR
-    )
+    if multiplayer_active:
+        if multiplayer_results:
+            for index, result in enumerate(multiplayer_results):
+                draw_centered_text(
+                    f"{index + 1}. {result['name']} - "
+                    f"{result['score']} pts | "
+                    f"{result['accuracy'] * 100:.1f}% | "
+                    f"combo {result['max_combo']}",
+                    font_small,
+                    210 + index * 34,
+                    TEXT_COLOR,
+                )
+        else:
+            draw_centered_text(
+                "Resultats en attente des autres joueurs...",
+                font,
+                270,
+                TEXT_SECONDARY,
+            )
+    else:
+        draw_centered_text(
+            f"Dégâts pris : {damage_count}",
+            font_big,
+            260,
+            TEXT_COLOR
+        )
 
-    replay_rect = draw_button(
-        "Rejouer",
-        WIDTH // 2,
-        370
-    )
-
-    menu_rect = draw_button(
-        "Menu principal",
-        WIDTH // 2,
-        450
-    )
+    if multiplayer_active:
+        replay_rect = draw_button(
+            "Quitter la partie",
+            WIDTH // 2,
+            570,
+        )
+        menu_rect = pygame.Rect(0, 0, 0, 0)
+    else:
+        replay_rect = draw_button(
+            "Rejouer",
+            WIDTH // 2,
+            370
+        )
+        menu_rect = draw_button(
+            "Menu principal",
+            WIDTH // 2,
+            450
+        )
 
     return (
         replay_rect,
@@ -3247,6 +3498,7 @@ while running:
     # --------------------------------------------------------
 
     events = pygame.event.get()
+    process_multiplayer_messages()
 
     for event in events:
 
@@ -3340,6 +3592,47 @@ while running:
                         multiplayer_name = multiplayer_name[:-1]
                 elif event.key == pygame.K_RETURN:
                     launch_multiplayer()
+
+        elif game_state == STATE_MULTIPLAYER_CONNECTING:
+
+            if event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE:
+                leave_multiplayer()
+
+        elif game_state == STATE_MULTIPLAYER_ROOMS:
+
+            if event.type == pygame.KEYDOWN:
+                if event.key == pygame.K_ESCAPE:
+                    leave_multiplayer()
+                elif event.key == pygame.K_UP and multiplayer_rooms:
+                    multiplayer_room_index = (
+                        multiplayer_room_index - 1
+                    ) % len(multiplayer_rooms)
+                elif event.key == pygame.K_DOWN and multiplayer_rooms:
+                    multiplayer_room_index = (
+                        multiplayer_room_index + 1
+                    ) % len(multiplayer_rooms)
+                elif event.key == pygame.K_r and multiplayer_session is not None:
+                    multiplayer_session.refresh_rooms()
+                elif (
+                    event.key == pygame.K_RETURN
+                    and multiplayer_rooms
+                    and multiplayer_session is not None
+                ):
+                    room = multiplayer_rooms[multiplayer_room_index]
+                    multiplayer_session.select_room(room["room_id"])
+                    game_state = STATE_MULTIPLAYER_CONNECTING
+
+        elif game_state == STATE_MULTIPLAYER_LOBBY:
+
+            if event.type == pygame.KEYDOWN:
+                if event.key == pygame.K_ESCAPE:
+                    leave_multiplayer()
+                elif event.key == pygame.K_RETURN and multiplayer_session is not None:
+                    local_player = multiplayer_players.get(
+                        multiplayer_local_player_id or "", {}
+                    )
+                    if not local_player.get("ready"):
+                        multiplayer_session.send("ready")
 
         # ====================================================
         # SÉLECTION NIVEAU
@@ -3511,11 +3804,11 @@ while running:
                     == pygame.K_ESCAPE
                 ):
 
-                    stop_music()
-
-                    game_state = (
-                        STATE_MAIN_MENU
-                    )
+                    if multiplayer_active:
+                        leave_multiplayer()
+                    else:
+                        stop_music()
+                        game_state = STATE_MAIN_MENU
 
         # ====================================================
         # RÉSULTATS
@@ -3534,13 +3827,17 @@ while running:
 
                 if event.key == pygame.K_RETURN:
 
-                    reset_level()
+                    if multiplayer_active:
+                        leave_multiplayer()
+                    else:
+                        reset_level()
 
                 elif event.key == pygame.K_ESCAPE:
 
-                    game_state = (
-                        STATE_MAIN_MENU
-                    )
+                    if multiplayer_active:
+                        leave_multiplayer()
+                    else:
+                        game_state = STATE_MAIN_MENU
 
     # ========================================================
     # UPDATE
@@ -3556,13 +3853,48 @@ while running:
 
         update_jump()
 
-        reset_happened = (
-            update_reset_hold()
-        )
+        if multiplayer_active and not multiplayer_music_started:
+            if get_song_time_ms() >= 0:
+                play_level_music()
+                multiplayer_music_started = True
+
+        reset_happened = False
+        if not multiplayer_active:
+            reset_happened = update_reset_hold()
 
         if not reset_happened:
 
             update_level_end()
+
+        if multiplayer_active and multiplayer_session is not None:
+            score, accuracy = score_dodge_run(len(notes), damage_count)
+            now_ticks = pygame.time.get_ticks()
+            if (
+                get_song_time_ms() >= 0
+                and now_ticks - multiplayer_last_score_sent >= 500
+            ):
+                multiplayer_last_score_sent = now_ticks
+                multiplayer_session.send(
+                    "send_score",
+                    score,
+                    accuracy,
+                    multiplayer_max_combo,
+                )
+
+    if (
+        multiplayer_active
+        and game_state == STATE_RESULTS
+        and not multiplayer_finish_sent
+        and multiplayer_session is not None
+    ):
+        score, accuracy = score_dodge_run(len(notes), damage_count)
+        multiplayer_session.send(
+            "finish",
+            score,
+            accuracy,
+            multiplayer_max_combo,
+        )
+        multiplayer_finish_sent = True
 
     # ========================================================
     # DRAW
@@ -3635,6 +3967,30 @@ while running:
                 if rect.collidepoint(event.pos):
                     multiplayer_field = index
                     break
+
+    elif game_state == STATE_MULTIPLAYER_CONNECTING:
+
+        screen.fill(BACKGROUND_COLOR)
+        draw_centered_text(
+            "Connexion aux salons...",
+            font_big,
+            HEIGHT // 2 - 30,
+            TEXT_COLOR,
+        )
+        draw_centered_text(
+            "Echap pour annuler",
+            font_small,
+            HEIGHT // 2 + 35,
+            TEXT_SECONDARY,
+        )
+
+    elif game_state == STATE_MULTIPLAYER_ROOMS:
+
+        draw_multiplayer_rooms()
+
+    elif game_state == STATE_MULTIPLAYER_LOBBY:
+
+        draw_multiplayer_lobby()
 
     elif game_state == STATE_SONG_SELECT:
 
@@ -3834,15 +4190,19 @@ while running:
                     event.pos
                 ):
 
-                    reset_level()
+                    if multiplayer_active:
+                        leave_multiplayer()
+                    else:
+                        reset_level()
 
                 elif menu_rect.collidepoint(
                     event.pos
                 ):
 
-                    game_state = (
-                        STATE_MAIN_MENU
-                    )
+                    if multiplayer_active:
+                        leave_multiplayer()
+                    else:
+                        game_state = STATE_MAIN_MENU
 
     # ========================================================
     # DISPLAY
@@ -3858,6 +4218,9 @@ while running:
 # ============================================================
 
 stop_music()
+
+if multiplayer_session is not None:
+    leave_multiplayer()
 
 if database_connection is not None:
     database_connection.close()

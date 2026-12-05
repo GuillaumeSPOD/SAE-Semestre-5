@@ -1,0 +1,153 @@
+"""Thread bridge between the Pygame main loop and the asynchronous game client."""
+
+import asyncio
+import queue
+import threading
+from pathlib import Path
+from typing import Any
+
+from config import TCP_PORT
+from network.client import GameClient
+
+
+class GameSession:
+    def __init__(
+        self, host: str, name: str, port: int = TCP_PORT
+    ) -> None:
+        self.host = host
+        self.name = name
+        self.port = port
+        self.messages: queue.Queue[dict[str, Any]] = queue.Queue()
+        self._room_selection: queue.Queue[str | None] = queue.Queue()
+        self._stop_requested = threading.Event()
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._client: GameClient | None = None
+        self._thread = threading.Thread(target=self._run, daemon=True)
+
+    def start(self) -> None:
+        self._thread.start()
+
+    def select_room(self, room_id: str) -> None:
+        self._room_selection.put(room_id)
+
+    def refresh_rooms(self) -> None:
+        self._room_selection.put("__refresh__")
+
+    def send(self, operation: str, *args: Any) -> None:
+        if self._loop is None or self._client is None:
+            raise ConnectionError("Le client reseau n'est pas connecte.")
+        method = getattr(self._client, operation)
+        future = asyncio.run_coroutine_threadsafe(method(*args), self._loop)
+
+        def report_failure(completed: Any) -> None:
+            try:
+                completed.result()
+            except Exception as error:
+                self.messages.put({
+                    "type": "NETWORK_ERROR",
+                    "message": str(error),
+                })
+
+        future.add_done_callback(report_failure)
+
+    def stop(self) -> None:
+        self._stop_requested.set()
+        self._room_selection.put(None)
+        if self._loop is not None:
+            self._loop.call_soon_threadsafe(lambda: None)
+        if self._thread.is_alive():
+            self._thread.join(timeout=3)
+
+    def _run(self) -> None:
+        asyncio.run(self._run_async())
+
+    async def _run_async(self) -> None:
+        self._loop = asyncio.get_running_loop()
+        self._client = GameClient()
+        try:
+            rooms = await GameClient.list_rooms(self.host, self.port)
+            self.messages.put({"type": "ROOMS", "rooms": rooms})
+            selected_room: str | None = None
+            while selected_room is None and not self._stop_requested.is_set():
+                selection = await asyncio.to_thread(self._room_selection.get)
+                if selection is None:
+                    return
+                if selection == "__refresh__":
+                    rooms = await GameClient.list_rooms(self.host, self.port)
+                    self.messages.put({"type": "ROOMS", "rooms": rooms})
+                    continue
+                selected_room = selection
+
+            if self._stop_requested.is_set():
+                return
+
+            welcome = await self._client.connect(
+                self.host,
+                self.name,
+                port=self.port,
+                room_id=selected_room,
+            )
+            self.messages.put({
+                "type": "CONNECTED",
+                "welcome": welcome,
+                "players": self._client.players,
+                "level": self._client.level,
+                "audio_path": str(self._client.audio_path),
+            })
+            while not self._stop_requested.is_set():
+                try:
+                    message = await asyncio.wait_for(
+                        self._client.events.get(), timeout=0.1
+                    )
+                except asyncio.TimeoutError:
+                    continue
+                self.messages.put(message)
+        except (OSError, ConnectionError, ValueError, asyncio.TimeoutError) as error:
+            if not self._stop_requested.is_set():
+                self.messages.put({
+                    "type": "NETWORK_ERROR",
+                    "message": str(error),
+                })
+        finally:
+            await self._client.close()
+
+
+def adapt_level_for_main(
+    level: dict[str, Any], audio_path: str | Path
+) -> dict[str, Any]:
+    """Convert the wire-level schema into the format consumed by main.py."""
+    notes = level.get("notes")
+    if not isinstance(notes, list):
+        raise ValueError("Le niveau reseau ne contient pas de notes valides.")
+    return {
+        "name": level["title"],
+        "audio_path": Path(audio_path),
+        "data": {
+            "average_bpm": level["bpm"] or 120.0,
+            "duration_ms": level["duration_ms"],
+            "columns": 5,
+            "notes": [
+                {
+                    "id": index,
+                    "time_ms": note[0],
+                    "column": note[1],
+                    "duration_ms": note[2],
+                }
+                for index, note in enumerate(notes)
+            ],
+        },
+    }
+
+
+def score_dodge_run(note_count: int, damage_count: int) -> tuple[int, float]:
+    if (
+        isinstance(note_count, bool)
+        or not isinstance(note_count, int)
+        or note_count < 0
+        or isinstance(damage_count, bool)
+        or not isinstance(damage_count, int)
+        or damage_count < 0
+    ):
+        raise ValueError("Le nombre de notes et de degats doit etre positif.")
+    avoided = max(0, note_count - damage_count)
+    return avoided * 1000, avoided / note_count if note_count else 1.0

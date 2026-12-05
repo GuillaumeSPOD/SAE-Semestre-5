@@ -562,7 +562,10 @@ class GameRoomManager:
             await room._handle_connection(reader, writer, request)
         except (asyncio.IncompleteReadError, ConnectionError):
             writer.close()
-            await writer.wait_closed()
+            try:
+                await writer.wait_closed()
+            except ConnectionError:
+                pass
         except ValueError as error:
             try:
                 await GameHost._send_raw(
