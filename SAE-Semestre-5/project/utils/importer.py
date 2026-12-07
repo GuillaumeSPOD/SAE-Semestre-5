@@ -28,6 +28,7 @@ from data import repo
 from generation import pipeline
 from utils.hashing import sha256_file
 from utils.jobs import LevelJob
+import traceback
 
 ACCEPTED_EXTENSIONS = {".wav"}  # le generateur n'accepte que le WAV
 
@@ -155,12 +156,7 @@ def check_audio_file(path):
 
 
 def friendly_message(error):
-    """Transforme une erreur de generation en phrase pour le joueur.
-
-    Le pipeline leve des ValueError dont le message est deja fait pour etre
-    affiche. Les autres erreurs (librosa, fichier abime...) sont techniques :
-    on les remplace par un message general.
-    """
+    traceback.print_exception(type(error), error, error.__traceback__)
     if isinstance(error, ValueError) and str(error):
         return str(error)
     return GENERIC_ERROR

@@ -116,7 +116,7 @@ def determine_notes_in_frame(spectrogramme, frame:int, threshold, frames_since_l
 		if (candidate_frequency[candidate_index] in possible_harmonics):
 			candidate_weights[candidate_index] -= 300
 			
-		if (candidate_weights[candidate_index]>candidate_weights[candidate_index+1] * (1.05-difficulty/400)):
+		if (candidate_weights[candidate_index]>candidate_weights[-1] * (1.05-difficulty/400)):
 			notes_frequencies.append(candidate_frequency[candidate_index])
 	
 	return notes_frequencies
@@ -129,18 +129,15 @@ def separate_consecutives_note_presses(spectrogramme, liste_notes):
 	
 	
 	for frame in range(0,len(liste_notes) -1):
-		for frequency_index in range(0,len(liste_notes[frame])):
+		for frequency in liste_notes[frame]:
 			
-			if (liste_notes[frame][frequency_index] in liste_notes[frame+1]):
+			if (frequency in liste_notes[frame+1]):
 				
-				next_index = liste_notes[frame+1].index(liste_notes[frame][frequency_index])
+				weight_now = determine_candidate_weight(spectrogramme, frame, frequency)
+				weight_next = determine_candidate_weight(spectrogramme, frame+1, frequency)
 				
-				candidate_frequency = liste_notes[frame][frequency_index]//frequency_interval_between_two_indexes
-				
-				if (determine_candidate_weight(spectrogramme, frame, liste_notes[frame][frequency_index]//frequency_interval_between_two_indexes) * (1.2 - 0.01 * (20-difficulty/5)) < 
-				determine_candidate_weight(spectrogramme, frame+1, liste_notes[frame+1][frequency_index]//frequency_interval_between_two_indexes)):
-				
-					returned_list[frame].remove(liste_notes[frame][frequency_index])
+				if (weight_now * (1.2 - 0.01 * (20-difficulty/5)) < weight_next):
+					returned_list[frame].remove(frequency)
 	
 	return returned_list
 	

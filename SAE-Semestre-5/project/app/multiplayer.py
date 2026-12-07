@@ -1,0 +1,138 @@
+import queue
+
+import pygame
+
+from app import audio
+from network.session import GameSession, adapt_level_for_main
+
+
+class MultiplayerClient:
+    """Etat reseau du mode multijoueur. poll() est appele a chaque frame."""
+
+    def __init__(self):
+        self.session = None
+        self.rooms = []
+        self.room_index = 0
+        self.players = {}
+        self.local_player_id = None
+        self.results = []
+        self.active = False
+        self.finish_sent = False
+        self.error = ""
+        self.last_score_sent = 0
+
+    def launch(self, host, name):
+        """Retourne True si la session a demarre, sinon renseigne self.error."""
+        host = host.strip()
+        name = name.strip()
+        if not host:
+            self.error = "Saisissez l'adresse du serveur."
+            return False
+        if not name or len(name) > 24:
+            self.error = "Le pseudo doit contenir 1 a 24 caracteres."
+            return False
+        audio.stop()
+        try:
+            from config import TCP_PORT
+
+            self.session = GameSession(host, name, TCP_PORT)
+            self.session.start()
+            self.rooms = []
+            self.room_index = 0
+            self.error = ""
+            return True
+        except (ImportError, OSError, ValueError) as error:
+            self.session = None
+            self.error = f"Impossible de lancer le multijoueur : {error}"
+            return False
+
+    def reset(self):
+        if self.session is not None:
+            self.session.stop()
+            self.session = None
+        self.active = False
+        self.finish_sent = False
+        self.local_player_id = None
+        self.results = []
+        self.players = {}
+        self.error = ""
+
+    def leave(self, manager):
+        audio.stop()
+        self.reset()
+        manager.go("main_menu")
+
+    def poll(self, manager):
+        if self.session is None:
+            return
+        while self.session is not None:
+            try:
+                message = self.session.messages.get_nowait()
+            except queue.Empty:
+                return
+            self._handle(manager, message)
+
+    def _handle(self, manager, message):
+        kind = message["type"]
+        state = manager.state
+
+        if kind == "ROOMS":
+            self.rooms = message["rooms"]
+            self.room_index = min(self.room_index, max(0, len(self.rooms) - 1))
+            manager.go("mp_rooms")
+
+        elif kind == "CONNECTED":
+            self.local_player_id = message["welcome"]["player_id"]
+            self.players = {p["player_id"]: p for p in message["players"]}
+            state.current_level = adapt_level_for_main(
+                message["level"], message["audio_path"]
+            )
+            manager.scenes["gameplay"].prepare_visualizer(
+                state.current_level["audio_path"]
+            )
+            manager.go("mp_lobby")
+
+        elif kind == "PLAYERS":
+            self.players = {p["player_id"]: p for p in message["players"]}
+
+        elif kind == "START":
+            if state.current_level is None:
+                self.leave(manager)
+                self.error = "Le serveur a lance la partie sans niveau."
+                return
+            self.active = True
+            start_ticks = (
+                pygame.time.get_ticks()
+                + int(float(message.get("start_in", 2.0)) * 1000)
+            )
+            manager.scenes["gameplay"].start(
+                state.current_level,
+                scheduled_start_ticks=start_ticks,
+                prepare_visualizer=False,
+            )
+            manager.go("gameplay", "fade")
+
+        elif kind in {"SCORE", "FINISH"}:
+            player_id = message.get("player_id")
+            if player_id:
+                player = self.players.setdefault(
+                    player_id,
+                    {"player_id": player_id, "name": message.get("name", "Joueur")},
+                )
+                player["score"] = {
+                    key: message[key]
+                    for key in ("score", "accuracy", "max_combo")
+                    if key in message
+                }
+                player["finished"] = kind == "FINISH"
+
+        elif kind == "RESULTS":
+            self.results = message["scores"]
+            manager.go("results", "fade")
+
+        elif kind in {"NETWORK_ERROR", "DISCONNECTED"}:
+            text = message.get("message", "Connexion perdue.")
+            audio.stop()
+            self.reset()
+            self.error = text
+            manager.go("mp_setup")
