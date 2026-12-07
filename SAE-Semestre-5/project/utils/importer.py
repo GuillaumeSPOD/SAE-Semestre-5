@@ -121,6 +121,7 @@ def load_generated_level(connection, level_id):
         raise FileNotFoundError(f"Fichier audio introuvable : {audio_path}")
 
     return {
+        "level_id": level_id,
         "name": stored_level["title"],
         "audio_path": audio_path,
         "data": {
