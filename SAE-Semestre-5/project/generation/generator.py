@@ -138,7 +138,7 @@ def separate_consecutives_note_presses(spectrogramme, liste_notes):
 				candidate_frequency = liste_notes[frame][frequency_index]//frequency_interval_between_two_indexes
 				
 				if (determine_candidate_weight(spectrogramme, frame, liste_notes[frame][frequency_index]//frequency_interval_between_two_indexes) * (1.2 - 0.01 * (20-difficulty/5)) < 
-				determine_candidate_weight(spectrogramme, frame+1, liste_notes[frame+1][frequency_index]//frequency_interval_between_two_indexes):
+				determine_candidate_weight(spectrogramme, frame+1, liste_notes[frame+1][frequency_index]//frequency_interval_between_two_indexes)):
 				
 					returned_list[frame].remove(liste_notes[frame][frequency_index])
 	
