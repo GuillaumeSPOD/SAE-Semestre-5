@@ -22,22 +22,26 @@ WIDTH = 1000
 HEIGHT = 700
 FPS = 60
 
-NB_LANES = 5
+NB_LANES = 4
 
-PLAYER_RADIUS = 18
-
-JUMP_DURATION = 0.5
-JUMP_HEIGHT = 110
-JUMP_SAFE_HEIGHT = 48
-
-# Nombre de beats que met une note pour aller
-# de l'horizon jusqu'au joueur.
+# Gameplay rythme 4 pistes
 NOTE_TRAVEL_BEATS = 4.0
+NOTE_WIDTH_RATIO = 0.82
+NOTE_MAX_DEPTH = 34
 
-NOTE_MAX_DEPTH = 35
-NOTE_WIDTH_RATIO = 0.78
+# Fenêtres de jugement
+PERFECT_WINDOW_MS = 1000.0 / FPS
+HIT_WINDOW_MS = 120.0
+PERFECT_VISIBLE_MS = 200
+AUDIO_MISTAKE_MS = 100
 
-COLLISION_PROGRESS_MIN = 0.91
+LANE_COLORS = [
+    (230, 60, 60),    # rouge
+    (70, 220, 90),    # vert
+    (40, 220, 230),   # cyan
+    (180, 70, 230),   # violet
+]
+PERFECT_COLOR = (255, 230, 50)
 
 # Temps attendu après la fin du JSON avant
 # l'écran des résultats.
@@ -169,16 +173,17 @@ WARNING_COLOR = (255, 200, 80)
 # PERSPECTIVE
 # ============================================================
 
-HORIZON_Y = 180
+HORIZON_Y = 150
 
 VANISHING_X = WIDTH // 2
 
-ROAD_BOTTOM_WIDTH = 800
-ROAD_TOP_WIDTH = 80
+ROAD_BOTTOM_WIDTH = 760
+ROAD_TOP_WIDTH = 220
 
-ROAD_BOTTOM_Y = HEIGHT + 30
+HIT_LINE_Y = HEIGHT - 120
+ROAD_BOTTOM_Y = HIT_LINE_Y + 70
 
-PLAYER_BASE_Y = HEIGHT - 90
+PLAYER_BASE_Y = HIT_LINE_Y
 
 # ============================================================
 # VISUALISEUR AUDIO
@@ -257,6 +262,13 @@ settings_index = 0
 music_volume = 0.7
 selected_difficulty = 40
 
+# Contrôles de jeu configurables
+lane_key_names = ["q", "s", "d", "f"]
+reset_key_name = "r"
+hold_to_reset = True
+show_key_below_row = True
+waiting_for_keybind = None
+
 level_select_message = ""
 import_message = ""
 active_import = None
@@ -268,53 +280,38 @@ database_connection = None
 # ============================================================
 
 current_level = None
-
 notes = []
-
 average_bpm = 120.0
-
 note_travel_ms = 2000
-
 level_duration_ms = 0
-
 game_start_ticks = 0
 
+# Score rythme
+notes_hit = 0
+perfect_count = 0
+miss_count = 0
+combo = 0
+max_combo = 0
+# Conservé pour compatibilité avec quelques parties de l'ancien code.
 damage_count = 0
+
+last_judgement_text = ""
+last_judgement_until = 0
+audio_mistake_until = 0
 
 level_finished = False
 level_end_wait_start = None
 
 visualizer_available = False
-
 visualizer_samples = []
-
 visualizer_bars = [
     0.0
     for _ in range(VISUALIZER_BAR_COUNT)
 ]
 
-
-# ============================================================
-# JOUEUR
-# ============================================================
-
-player_lane = 2
-
-player_visual_lane = 2.0
-
-jumping = False
-jump_start_time = 0
-jump_offset = 0
-
-
-# ============================================================
-# RESET AVEC R
-# ============================================================
-
+# Reset
 r_hold_start = None
-
 r_hold_progress = 0.0
-
 
 # ============================================================
 # OUTILS
@@ -340,6 +337,10 @@ def load_app_settings():
     global music_volume
     global selected_difficulty
     global selected_difficulty_index
+    global lane_key_names
+    global reset_key_name
+    global hold_to_reset
+    global show_key_below_row
 
     path = settings_file_path()
     if not path.is_file():
@@ -349,17 +350,42 @@ def load_app_settings():
         settings = json.loads(path.read_text(encoding="utf-8"))
         if not isinstance(settings, dict):
             raise ValueError("Le fichier de parametres doit contenir un objet JSON.")
+
         volume = settings.get("music_volume", music_volume)
         difficulty = settings.get("difficulty", selected_difficulty)
+
         if (
             isinstance(volume, (int, float))
             and not isinstance(volume, bool)
             and math.isfinite(volume)
         ):
             music_volume = clamp(float(volume), 0.0, 1.0)
+
         if isinstance(difficulty, int) and difficulty in DIFFICULTY_PRESETS:
             selected_difficulty = difficulty
             selected_difficulty_index = DIFFICULTY_PRESETS.index(difficulty)
+
+        loaded_keys = settings.get("lane_keys", lane_key_names)
+        if (
+            isinstance(loaded_keys, list)
+            and len(loaded_keys) == 4
+            and all(isinstance(key, str) and key for key in loaded_keys)
+        ):
+            # Valide également les noms auprès de pygame.
+            for key in loaded_keys:
+                pygame.key.key_code(key)
+            lane_key_names = loaded_keys[:]
+
+        loaded_reset = settings.get("reset_key", reset_key_name)
+        if isinstance(loaded_reset, str) and loaded_reset:
+            pygame.key.key_code(loaded_reset)
+            reset_key_name = loaded_reset
+
+        hold_to_reset = bool(settings.get("hold_to_reset", hold_to_reset))
+        show_key_below_row = bool(
+            settings.get("show_key_below_row", show_key_below_row)
+        )
+
     except (OSError, json.JSONDecodeError, TypeError, ValueError) as error:
         print(f"[PARAMETRES] Impossible de lire {path}: {error}")
 
@@ -373,6 +399,10 @@ def save_app_settings():
             json.dumps({
                 "music_volume": music_volume,
                 "difficulty": selected_difficulty,
+                "lane_keys": lane_key_names,
+                "reset_key": reset_key_name,
+                "hold_to_reset": hold_to_reset,
+                "show_key_below_row": show_key_below_row,
             }, indent=2) + "\n",
             encoding="utf-8",
         )
@@ -397,6 +427,26 @@ def set_selected_difficulty(index):
 
     selected_difficulty_index = index % len(DIFFICULTY_PRESETS)
     selected_difficulty = DIFFICULTY_PRESETS[selected_difficulty_index]
+    save_app_settings()
+
+
+def lane_key_code(lane):
+    return pygame.key.key_code(lane_key_names[lane])
+
+
+def reset_key_code():
+    return pygame.key.key_code(reset_key_name)
+
+
+def assign_keybind(binding_index, key_code):
+    """Assigne une touche. Les doublons sont autorisés volontairement."""
+    global reset_key_name
+
+    name = pygame.key.name(key_code)
+    if binding_index < 4:
+        lane_key_names[binding_index] = name
+    else:
+        reset_key_name = name
     save_app_settings()
 
 
@@ -559,135 +609,61 @@ def draw_button(
 def validate_json(json_path):
 
     try:
-
-        with open(
-            json_path,
-            "r",
-            encoding="utf-8"
-        ) as file:
-
+        with open(json_path, "r", encoding="utf-8") as file:
             data = json.load(file)
-
     except Exception as error:
-
-        return (
-            False,
-            None,
-            f"JSON invalide : {error}"
-        )
-
-    # --------------------------------------------------------
-    # average_bpm
-    # --------------------------------------------------------
+        return False, None, f"JSON invalide : {error}"
 
     if "average_bpm" not in data:
-
-        return (
-            False,
-            None,
-            "average_bpm manquant"
-        )
+        return False, None, "average_bpm manquant"
 
     try:
-
-        bpm = float(
-            data["average_bpm"]
-        )
-
+        bpm = float(data["average_bpm"])
     except (TypeError, ValueError):
-
-        return (
-            False,
-            None,
-            "average_bpm invalide"
-        )
+        return False, None, "average_bpm invalide"
 
     if bpm <= 0:
+        return False, None, "average_bpm doit être > 0"
 
-        return (
-            False,
-            None,
-            "average_bpm doit être > 0"
-        )
+    if "notes" not in data or not isinstance(data["notes"], list):
+        return False, None, "notes doit être une liste"
 
-    # --------------------------------------------------------
-    # notes
-    # --------------------------------------------------------
+    try:
+        columns = int(data.get("columns", 4))
+    except (TypeError, ValueError):
+        return False, None, "columns invalide"
 
-    if "notes" not in data:
+    if columns != 4:
+        return False, None, "Le gameplay nécessite exactement 4 colonnes"
 
-        return (
-            False,
-            None,
-            "notes manquant"
-        )
-
-    if not isinstance(
-        data["notes"],
-        list
-    ):
-
-        return (
-            False,
-            None,
-            "notes doit être une liste"
-        )
-
-    # --------------------------------------------------------
-    # Validation individuelle
-    # --------------------------------------------------------
-
-    for index, note in enumerate(
-        data["notes"]
-    ):
-
-        if not isinstance(
-            note,
-            dict
-        ):
-
-            return (
-                False,
-                None,
-                f"note {index} invalide"
-            )
+    for index, note in enumerate(data["notes"]):
+        if not isinstance(note, dict):
+            return False, None, f"note {index} invalide"
 
         if "time_ms" not in note:
-
-            return (
-                False,
-                None,
-                f"time_ms manquant note {index}"
-            )
+            return False, None, f"time_ms manquant note {index}"
 
         if "column" not in note:
-
-            return (
-                False,
-                None,
-                f"column manquant note {index}"
-            )
+            return False, None, f"column manquant note {index}"
 
         try:
-
-            float(note["time_ms"])
-            int(note["column"])
-
+            time_ms = float(note["time_ms"])
+            column = int(note["column"])
         except (ValueError, TypeError):
+            return False, None, f"note {index} contient une valeur invalide"
 
-            return (
-                False,
-                None,
-                f"note {index} contient une valeur invalide"
-            )
+        if time_ms < 0:
+            return False, None, f"time_ms négatif note {index}"
 
-    return (
-        True,
-        data,
-        ""
-    )
+        if not 0 <= column < 4:
+            return False, None, f"column hors limites note {index}"
+
+    return True, data, ""
 
 
+# ============================================================
+# RECHERCHE DES NIVEAUX
+# ============================================================
 # ============================================================
 # RECHERCHE DES NIVEAUX
 # ============================================================
@@ -971,120 +947,32 @@ def update_audio_import():
 
 
 # ============================================================
-# CONVERSION COLONNE -> VOIE
-# ============================================================
-
-def map_note_to_lane(
-    note,
-    source_columns
-):
-
-    column = int(
-        note.get(
-            "column",
-            0
-        )
-    )
-
-    if source_columns <= 1:
-        return NB_LANES // 2
-
-    normalized = (
-
-        column
-        / (source_columns - 1)
-        * (NB_LANES - 1)
-
-    )
-
-    low = int(
-        math.floor(normalized)
-    )
-
-    high = int(
-        math.ceil(normalized)
-    )
-
-    if low == high:
-        return low
-
-    note_id = int(
-        note.get(
-            "id",
-            0
-        )
-    )
-
-    if note_id % 2 == 0:
-        return low
-
-    return high
-
-
-# ============================================================
-# PRÉPARATION DU NIVEAU
+# PRÉPARATION DU NIVEAU - 4 COLONNES DIRECTES
 # ============================================================
 
 def prepare_notes(data):
 
-    source_columns = int(
-        data.get(
-            "columns",
-            NB_LANES
-        )
-    )
-
     prepared = []
 
     for raw_note in data["notes"]:
+        prepared.append({
+            "id": raw_note.get("id", len(prepared)),
+            "lane": int(raw_note.get("column", 0)),
+            "time_ms": float(raw_note.get("time_ms", 0)),
+            "duration_ms": float(raw_note.get("duration_ms", 0)),
+            "judged": False,
+            "missed": False,
+            "perfect": False,
+            "perfect_until": 0,
+        })
 
-        prepared.append(
-            {
-
-                "id":
-                    raw_note.get(
-                        "id",
-                        0
-                    ),
-
-                "lane":
-                    map_note_to_lane(
-                        raw_note,
-                        source_columns
-                    ),
-
-                "time_ms":
-                    float(
-                        raw_note.get(
-                            "time_ms",
-                            0
-                        )
-                    ),
-
-                "duration_ms":
-                    float(
-                        raw_note.get(
-                            "duration_ms",
-                            0
-                        )
-                    ),
-
-                "hit": False,
-
-                "collision_checked":
-                    False
-
-            }
-        )
-
-    prepared.sort(
-        key=lambda note:
-            note["time_ms"]
-    )
-
+    prepared.sort(key=lambda note: note["time_ms"])
     return prepared
 
 
+# ============================================================
+# DURÉE DU NIVEAU
+# ============================================================
 # ============================================================
 # DURÉE DU NIVEAU
 # ============================================================
@@ -1249,24 +1137,20 @@ def reset_level(
     global average_bpm
     global note_travel_ms
     global level_duration_ms
-
+    global notes_hit
+    global perfect_count
+    global miss_count
+    global combo
+    global max_combo
     global damage_count
-
-    global player_lane
-    global player_visual_lane
-
-    global jumping
-    global jump_offset
-    global jump_start_time
-
+    global last_judgement_text
+    global last_judgement_until
+    global audio_mistake_until
     global game_start_ticks
-
     global level_finished
     global level_end_wait_start
-
     global r_hold_start
     global r_hold_progress
-
     global game_state
     global multiplayer_music_started
     global multiplayer_combo
@@ -1277,154 +1161,68 @@ def reset_level(
 
     data = current_level["data"]
 
-    # --------------------------------------------------------
-    # BPM
-    # --------------------------------------------------------
+    average_bpm = float(data["average_bpm"])
+    beat_duration = 60.0 / average_bpm
+    note_travel_ms = beat_duration * NOTE_TRAVEL_BEATS * 1000.0
 
-    average_bpm = float(
-        data["average_bpm"]
-    )
+    notes = prepare_notes(data)
+    level_duration_ms = calculate_level_duration(data)
 
-    beat_duration = (
-        60.0
-        / average_bpm
-    )
-
-    note_travel_time = (
-        beat_duration
-        * NOTE_TRAVEL_BEATS
-    )
-
-    note_travel_ms = (
-        note_travel_time
-        * 1000
-    )
-
-    # --------------------------------------------------------
-    # NOTES
-    # --------------------------------------------------------
-
-    notes = prepare_notes(
-        data
-    )
-
-    # --------------------------------------------------------
-    # DURÉE
-    # --------------------------------------------------------
-
-    level_duration_ms = (
-        calculate_level_duration(
-            data
-        )
-    )
-
-    # --------------------------------------------------------
-    # JOUEUR
-    # --------------------------------------------------------
-
-    player_lane = 2
-    player_visual_lane = 2.0
-
-    jumping = False
-    jump_offset = 0
-    jump_start_time = 0
-
-    # --------------------------------------------------------
-    # SCORE
-    # --------------------------------------------------------
-
+    notes_hit = 0
+    perfect_count = 0
+    miss_count = 0
+    combo = 0
+    max_combo = 0
     damage_count = 0
     multiplayer_combo = 0
     multiplayer_max_combo = 0
     multiplayer_finish_sent = False
 
-    # --------------------------------------------------------
-    # FIN
-    # --------------------------------------------------------
+    last_judgement_text = ""
+    last_judgement_until = 0
+    audio_mistake_until = 0
 
     level_finished = False
     level_end_wait_start = None
 
-    # --------------------------------------------------------
-    # RESET R
-    # --------------------------------------------------------
-
     r_hold_start = None
-    r_hold_progress = 0
-
-    # --------------------------------------------------------
-    # MUSIQUE
-    # --------------------------------------------------------
-
-    # --------------------------------------------------------
-    # VISUALISEUR
-    # --------------------------------------------------------
+    r_hold_progress = 0.0
 
     if prepare_visualizer:
         prepare_audio_visualizer(current_level["audio_path"])
 
-    # --------------------------------------------------------
-    # MUSIQUE
-    # --------------------------------------------------------
+    # La musique ne démarre plus immédiatement : on laisse d'abord les notes
+    # parcourir la piste. game_start_ticks représente l'instant t=0 de la musique.
+    multiplayer_music_started = False
 
-    if start_audio:
-        play_level_music()
-        multiplayer_music_started = True
+    if scheduled_start_ticks is not None:
+        game_start_ticks = scheduled_start_ticks
     else:
-        multiplayer_music_started = False
-
-    # Très important :
-    # la timeline démarre à 0.
-    game_start_ticks = (
-        scheduled_start_ticks
-        if scheduled_start_ticks is not None
-        else pygame.time.get_ticks() + start_delay_ms
-    )
+        game_start_ticks = (
+            pygame.time.get_ticks()
+            + int(note_travel_ms)
+            + int(start_delay_ms)
+        )
 
     game_state = STATE_PLAYING
 
     print()
     print("=" * 60)
-
-    print(
-        "NIVEAU :",
-        current_level["name"]
-    )
-
-    print(
-        "BPM :",
-        average_bpm
-    )
-
-    print(
-        "Notes :",
-        len(notes)
-    )
-
-    print(
-        "Durée :",
-        level_duration_ms / 1000,
-        "secondes"
-    )
-
+    print("NIVEAU :", current_level["name"])
+    print("BPM :", average_bpm)
+    print("Notes :", len(notes))
+    print("Durée :", level_duration_ms / 1000, "secondes")
+    print("Pré-roll :", note_travel_ms / 1000, "secondes")
     if current_level["audio_path"]:
-
-        print(
-            "Musique :",
-            current_level[
-                "audio_path"
-            ].name
-        )
-
+        print("Musique :", current_level["audio_path"].name)
     else:
-
-        print(
-            "Musique : aucune"
-        )
-
+        print("Musique : aucune")
     print("=" * 60)
 
 
+# ============================================================
+# TEMPS DU NIVEAU
+# ============================================================
 # ============================================================
 # TEMPS DU NIVEAU
 # ============================================================
@@ -1528,125 +1326,81 @@ def draw_background():
 
 def draw_roads():
 
-    bottom_left_x = (
-        VANISHING_X
-        - ROAD_BOTTOM_WIDTH / 2
-    )
+    bottom_left_x = VANISHING_X - ROAD_BOTTOM_WIDTH / 2
+    top_left_x = VANISHING_X - ROAD_TOP_WIDTH / 2
 
-    top_left_x = (
-        VANISHING_X
-        - ROAD_TOP_WIDTH / 2
-    )
+    bottom_lane_width = ROAD_BOTTOM_WIDTH / NB_LANES
+    top_lane_width = ROAD_TOP_WIDTH / NB_LANES
 
-    bottom_lane_width = (
-        ROAD_BOTTOM_WIDTH
-        / NB_LANES
-    )
+    for lane in range(NB_LANES):
+        x1_bottom = bottom_left_x + lane * bottom_lane_width
+        x2_bottom = x1_bottom + bottom_lane_width
+        x1_top = top_left_x + lane * top_lane_width
+        x2_top = x1_top + top_lane_width
 
-    top_lane_width = (
-        ROAD_TOP_WIDTH
-        / NB_LANES
-    )
-
-    for lane in range(
-        NB_LANES
-    ):
-
-        x1_bottom = (
-            bottom_left_x
-            + lane
-            * bottom_lane_width
-        )
-
-        x2_bottom = (
-            x1_bottom
-            + bottom_lane_width
-        )
-
-        x1_top = (
-            top_left_x
-            + lane
-            * top_lane_width
-        )
-
-        x2_top = (
-            x1_top
-            + top_lane_width
-        )
-
-        if lane % 2 == 0:
-
-            color = ROAD_COLOR_1
-
-        else:
-
-            color = ROAD_COLOR_2
+        base = LANE_COLORS[lane]
+        color = tuple(max(18, component // 5) for component in base)
 
         polygon = [
-
-            (
-                x1_top,
-                HORIZON_Y
-            ),
-
-            (
-                x2_top,
-                HORIZON_Y
-            ),
-
-            (
-                x2_bottom,
-                ROAD_BOTTOM_Y
-            ),
-
-            (
-                x1_bottom,
-                ROAD_BOTTOM_Y
-            )
-
+            (x1_top, HORIZON_Y),
+            (x2_top, HORIZON_Y),
+            (x2_bottom, ROAD_BOTTOM_Y),
+            (x1_bottom, ROAD_BOTTOM_Y),
         ]
 
-        pygame.draw.polygon(
-            screen,
-            color,
-            polygon
-        )
+        pygame.draw.polygon(screen, color, polygon)
+        pygame.draw.polygon(screen, base, polygon, 2)
 
-    # --------------------------------------------------------
-    # BORDURES
-    # --------------------------------------------------------
-
-    for i in range(
-        NB_LANES + 1
-    ):
-
-        bottom_x = (
-            bottom_left_x
-            + i
-            * bottom_lane_width
-        )
-
-        top_x = (
-            top_left_x
-            + i
-            * top_lane_width
-        )
-
+    for i in range(NB_LANES + 1):
+        bottom_x = bottom_left_x + i * bottom_lane_width
+        top_x = top_left_x + i * top_lane_width
         pygame.draw.line(
             screen,
             LINE_COLOR,
-            (
-                top_x,
-                HORIZON_Y
-            ),
-            (
-                bottom_x,
-                ROAD_BOTTOM_Y
-            ),
-            2
+            (top_x, HORIZON_Y),
+            (bottom_x, ROAD_BOTTOM_Y),
+            2,
         )
 
+    # Ligne de frappe et pads colorés.
+    hit_width = get_road_width(HIT_LINE_Y)
+    hit_left = VANISHING_X - hit_width / 2
+    pygame.draw.line(
+        screen,
+        TEXT_COLOR,
+        (hit_left, HIT_LINE_Y),
+        (hit_left + hit_width, HIT_LINE_Y),
+        6,
+    )
 
+    lane_width = hit_width / NB_LANES
+    for lane in range(NB_LANES):
+        rect = pygame.Rect(
+            int(hit_left + lane * lane_width + 7),
+            int(HIT_LINE_Y - 12),
+            max(1, int(lane_width - 14)),
+            24,
+        )
+        pygame.draw.rect(screen, LANE_COLORS[lane], rect, border_radius=5)
+        pygame.draw.rect(screen, TEXT_COLOR, rect, 2, border_radius=5)
+
+        if show_key_below_row:
+            key_surface = font_big.render(
+                lane_key_names[lane].upper(),
+                True,
+                LANE_COLORS[lane],
+            )
+            screen.blit(
+                key_surface,
+                key_surface.get_rect(
+                    center=(rect.centerx, min(HEIGHT - 35, HIT_LINE_Y + 55))
+                ),
+            )
+
+
+# ============================================================
+# LIGNES DE PROFONDEUR
+# ============================================================
 # ============================================================
 # LIGNES DE PROFONDEUR
 # ============================================================
@@ -1689,414 +1443,199 @@ def draw_depth_lines():
 
 
 # ============================================================
-# SAUT
+# NOTES / JUGEMENT RYTHMIQUE
 # ============================================================
 
-def start_jump():
-
-    global jumping
-    global jump_start_time
-
-    if jumping:
-        return
-
-    jumping = True
-
-    jump_start_time = (
-        pygame.time.get_ticks()
-        / 1000
-    )
-
-
-def update_jump():
-
-    global jumping
-    global jump_offset
-
-    if not jumping:
-
-        jump_offset = 0
-        return
-
-    current_time = (
-        pygame.time.get_ticks()
-        / 1000
-    )
-
-    elapsed = (
-        current_time
-        - jump_start_time
-    )
-
-    progress = (
-        elapsed
-        / JUMP_DURATION
-    )
-
-    if progress >= 1:
-
-        jumping = False
-        jump_offset = 0
-
-        return
-
-    jump_offset = (
-
-        math.sin(
-            progress
-            * math.pi
-        )
-
-        * JUMP_HEIGHT
-
-    )
-
-
-# ============================================================
-# JOUEUR
-# ============================================================
-
-def update_player():
-
-    global player_visual_lane
-
-    player_visual_lane += (
-
-        player_lane
-        - player_visual_lane
-
-    ) * 0.25
-
-
-def draw_player():
-
-    x = lane_x(
-        player_visual_lane,
-        PLAYER_BASE_Y
-    )
-
-    y = (
-        PLAYER_BASE_Y
-        - jump_offset
-    )
-
-    shadow_scale = (
-
-        1
-
-        - (
-            jump_offset
-            / JUMP_HEIGHT
-        ) * 0.45
-
-    )
-
-    shadow_scale = max(
-        0.5,
-        shadow_scale
-    )
-
-    shadow_rect = pygame.Rect(
-        0,
-        0,
-        40 * shadow_scale,
-        12 * shadow_scale
-    )
-
-    shadow_rect.center = (
-        x,
-        PLAYER_BASE_Y
-        + PLAYER_RADIUS
-    )
-
-    pygame.draw.ellipse(
-        screen,
-        SHADOW_COLOR,
-        shadow_rect
-    )
-
-    pygame.draw.circle(
-        screen,
-        PLAYER_BORDER_COLOR,
-        (
-            int(x),
-            int(y)
-        ),
-        PLAYER_RADIUS + 3
-    )
-
-    pygame.draw.circle(
-        screen,
-        PLAYER_COLOR,
-        (
-            int(x),
-            int(y)
-        ),
-        PLAYER_RADIUS
-    )
-
-
-# ============================================================
-# NOTES
-# ============================================================
-
-def get_note_progress(
-    note,
-    song_time
-):
-
-    remaining = (
-        note["time_ms"]
-        - song_time
-    )
-
-    return (
-        1
-        - remaining
-        / note_travel_ms
-    )
+def get_note_progress(note, song_time):
+    remaining = note["time_ms"] - song_time
+    return 1.0 - remaining / note_travel_ms
 
 
 def get_note_y(progress):
-
-    progress = clamp(
-        progress,
-        0,
-        1
-    )
-
-    visual_progress = (
-        progress ** 2.2
-    )
-
-    return lerp(
-        HORIZON_Y + 5,
-        PLAYER_BASE_Y
-        + PLAYER_RADIUS,
-        visual_progress
-    )
+    progress = clamp(progress, 0.0, 1.0)
+    visual_progress = progress ** 2.2
+    return lerp(HORIZON_Y + 5, HIT_LINE_Y, visual_progress)
 
 
-def draw_note(
-    note,
-    progress
-):
+def draw_note(note, progress):
 
-    if progress < 0:
-        return
+    now = pygame.time.get_ticks()
 
-    if progress > 1.15:
-        return
+    if note["perfect"]:
+        if now >= note["perfect_until"]:
+            return
+        y = HIT_LINE_Y
+        color = PERFECT_COLOR
+    else:
+        if note["judged"]:
+            return
+        if progress < 0 or progress > 1.15:
+            return
+        y = get_note_y(progress)
+        color = LANE_COLORS[note["lane"]]
+
+    road_width = get_road_width(y)
+    lane_width = road_width / NB_LANES
+    center_x = lane_x(note["lane"], y)
+    note_width = lane_width * NOTE_WIDTH_RATIO
 
     visible_progress = clamp(
-        progress,
-        0,
-        1
+        (y - HORIZON_Y) / max(1, HIT_LINE_Y - HORIZON_Y),
+        0.0,
+        1.0,
     )
+    depth = lerp(4, NOTE_MAX_DEPTH, visible_progress ** 1.5)
+    y_back = y - depth / 2
+    y_front = y + depth / 2
 
-    y = get_note_y(
-        visible_progress
-    )
-
-    road_width = (
-        get_road_width(y)
-    )
-
-    lane_width = (
-        road_width
-        / NB_LANES
-    )
-
-    center_x = lane_x(
-        note["lane"],
-        y
-    )
-
-    note_width = (
-        lane_width
-        * NOTE_WIDTH_RATIO
-    )
-
-    depth = lerp(
-        2,
-        NOTE_MAX_DEPTH,
-        visible_progress ** 1.8
-    )
-
-    y_front = y + depth
-
-    front_road_width = (
-        get_road_width(
-            y_front
-        )
-    )
-
-    front_lane_width = (
-        front_road_width
-        / NB_LANES
-    )
-
-    front_note_width = (
-        front_lane_width
-        * NOTE_WIDTH_RATIO
-    )
-
-    center_x_front = lane_x(
-        note["lane"],
-        y_front
-    )
+    back_width = get_road_width(y_back) / NB_LANES * NOTE_WIDTH_RATIO
+    front_width = get_road_width(y_front) / NB_LANES * NOTE_WIDTH_RATIO
+    back_x = lane_x(note["lane"], y_back)
+    front_x = lane_x(note["lane"], y_front)
 
     polygon = [
-
-        (
-            center_x
-            - note_width / 2,
-            y
-        ),
-
-        (
-            center_x
-            + note_width / 2,
-            y
-        ),
-
-        (
-            center_x_front
-            + front_note_width / 2,
-            y_front
-        ),
-
-        (
-            center_x_front
-            - front_note_width / 2,
-            y_front
-        )
-
+        (back_x - back_width / 2, y_back),
+        (back_x + back_width / 2, y_back),
+        (front_x + front_width / 2, y_front),
+        (front_x - front_width / 2, y_front),
     ]
 
-    if note["hit"]:
-        color = HIT_NOTE_COLOR
-    else:
-        color = NOTE_COLOR
-
-    pygame.draw.polygon(
-        screen,
-        color,
-        polygon
-    )
-
-    pygame.draw.polygon(
-        screen,
-        NOTE_BORDER_COLOR,
-        polygon,
-        2
-    )
+    pygame.draw.polygon(screen, color, polygon)
+    pygame.draw.polygon(screen, NOTE_BORDER_COLOR, polygon, 2)
 
 
-# ============================================================
-# COLLISION
-# ============================================================
+def rhythm_score():
+    return notes_hit * max_combo + perfect_count
 
-def check_note_collision(
-    note,
-    progress
-):
 
+def rhythm_accuracy():
+    judged = notes_hit + miss_count
+    if judged <= 0:
+        return 0.0
+    return notes_hit / judged
+
+
+def break_combo():
+    global combo
+    global multiplayer_combo
+    combo = 0
+    multiplayer_combo = 0
+
+
+def show_judgement(text, duration_ms=350):
+    global last_judgement_text
+    global last_judgement_until
+    last_judgement_text = text
+    last_judgement_until = pygame.time.get_ticks() + duration_ms
+
+
+def trigger_audio_mistake():
+    global audio_mistake_until
+
+    if not multiplayer_music_started:
+        return
+    if current_level is None or current_level.get("audio_path") is None:
+        return
+
+    audio_mistake_until = pygame.time.get_ticks() + AUDIO_MISTAKE_MS
+    if AUDIO_AVAILABLE and pygame.mixer.get_init():
+        pygame.mixer.music.set_volume(music_volume * 0.18)
+
+
+def update_audio_mistake():
+    global audio_mistake_until
+
+    if audio_mistake_until and pygame.time.get_ticks() >= audio_mistake_until:
+        if AUDIO_AVAILABLE and pygame.mixer.get_init():
+            pygame.mixer.music.set_volume(music_volume)
+        audio_mistake_until = 0
+
+
+def register_miss(note=None, text="MISS"):
+    global miss_count
     global damage_count
+
+    if note is not None:
+        if note["judged"]:
+            return
+        note["judged"] = True
+        note["missed"] = True
+        miss_count += 1
+        damage_count = miss_count
+
+    break_combo()
+    trigger_audio_mistake()
+    show_judgement(text)
+
+
+def handle_lane_press(lane):
+    global notes_hit
+    global perfect_count
+    global combo
+    global max_combo
     global multiplayer_combo
     global multiplayer_max_combo
 
-    if note[
-        "collision_checked"
-    ]:
+    current_time = get_song_time_ms()
+
+    # Avant t=0 les touches peuvent être pressées, mais elles comptent quand même
+    # comme un mauvais timing si une note est déjà proche.
+    candidates = [
+        note for note in notes
+        if note["lane"] == lane and not note["judged"]
+    ]
+
+    if not candidates:
+        register_miss(None, "MISS")
         return
 
-    if (
-        progress
-        <
-        COLLISION_PROGRESS_MIN
-    ):
+    note = min(candidates, key=lambda item: item["time_ms"])
+    difference = current_time - note["time_ms"]
+
+    if difference < -HIT_WINDOW_MS:
+        register_miss(None, "TROP TOT")
         return
 
-    note[
-        "collision_checked"
-    ] = True
-
-    # Mauvaise voie :
-    # aucun contact.
-    if (
-        note["lane"]
-        != player_lane
-    ):
-        if multiplayer_active:
-            multiplayer_combo += 1
-            multiplayer_max_combo = max(
-                multiplayer_max_combo, multiplayer_combo
-            )
+    if difference > HIT_WINDOW_MS:
+        register_miss(note, "TROP TARD")
         return
 
-    # Suffisamment haut :
-    # esquive réussie.
-    if (
-        jump_offset
-        >= JUMP_SAFE_HEIGHT
-    ):
-        if multiplayer_active:
-            multiplayer_combo += 1
-            multiplayer_max_combo = max(
-                multiplayer_max_combo, multiplayer_combo
-            )
-        return
+    note["judged"] = True
+    notes_hit += 1
+    combo += 1
+    max_combo = max(max_combo, combo)
+    multiplayer_combo = combo
+    multiplayer_max_combo = max(multiplayer_max_combo, max_combo)
 
-    note["hit"] = True
-
-    damage_count += 1
-    if multiplayer_active:
-        multiplayer_combo = 0
-
-    print(
-        "[HIT]",
-        note["id"],
-        "Dégâts :",
-        damage_count
-    )
+    if abs(difference) <= PERFECT_WINDOW_MS:
+        perfect_count += 1
+        note["perfect"] = True
+        note["perfect_until"] = pygame.time.get_ticks() + PERFECT_VISIBLE_MS
+        show_judgement("PERFECT!", PERFECT_VISIBLE_MS)
+    else:
+        show_judgement("HIT")
 
 
-# ============================================================
-# UPDATE / DRAW NOTES
-# ============================================================
-
-def update_and_draw_notes():
-
-    song_time = (
-        get_song_time_ms()
-    )
+def update_missed_notes():
+    current_time = get_song_time_ms()
 
     for note in notes:
-
-        progress = (
-            get_note_progress(
-                note,
-                song_time
-            )
-        )
-
-        if progress < 0:
+        if note["judged"]:
             continue
+        if current_time > note["time_ms"] + HIT_WINDOW_MS:
+            register_miss(note, "MISS")
 
-        if progress > 1.15:
-            continue
 
-        check_note_collision(
-            note,
-            progress
-        )
+def update_and_draw_notes():
+    song_time = get_song_time_ms()
+    for note in notes:
+        progress = get_note_progress(note, song_time)
+        draw_note(note, progress)
 
-        draw_note(
-            note,
-            progress
-        )
 
+# ============================================================
+# VISUALISEUR DE NOTES
+# ============================================================
 # ============================================================
 # VISUALISEUR DE NOTES
 # ============================================================
@@ -2476,44 +2015,28 @@ def update_reset_hold():
     global r_hold_start
     global r_hold_progress
 
+    if not hold_to_reset:
+        r_hold_start = None
+        r_hold_progress = 0.0
+        return False
+
     keys = pygame.key.get_pressed()
+    key_code = reset_key_code()
 
-    if keys[pygame.K_r]:
-
+    if keys[key_code]:
         if r_hold_start is None:
+            r_hold_start = pygame.time.get_ticks()
 
-            r_hold_start = (
-                pygame.time.get_ticks()
-            )
-
-        elapsed = (
-
-            pygame.time.get_ticks()
-            - r_hold_start
-
-        ) / 1000
-
-        r_hold_progress = clamp(
-            elapsed
-            / RESET_HOLD_TIME,
-            0,
-            1
-        )
+        elapsed = (pygame.time.get_ticks() - r_hold_start) / 1000.0
+        r_hold_progress = clamp(elapsed / RESET_HOLD_TIME, 0.0, 1.0)
 
         if elapsed >= RESET_HOLD_TIME:
-
-            print(
-                "[RESET] Niveau recommencé"
-            )
-
+            print("[RESET] Niveau recommencé")
             reset_level()
-
             return True
-
     else:
-
         r_hold_start = None
-        r_hold_progress = 0
+        r_hold_progress = 0.0
 
     return False
 
@@ -2521,83 +2044,56 @@ def update_reset_hold():
 # ============================================================
 # AFFICHAGE RESET
 # ============================================================
+# ============================================================
+# AFFICHAGE RESET
+# ============================================================
 
 def draw_reset_indicator():
 
-    if r_hold_progress <= 0:
+    key_label = reset_key_name.upper()
 
+    if not hold_to_reset:
         text = font_small.render(
-            "Maintenir R 2 sec pour recommencer",
+            f"{key_label} : recommencer",
             True,
-            TEXT_SECONDARY
+            TEXT_SECONDARY,
         )
-
         screen.blit(
             text,
-            (
-                WIDTH
-                - text.get_width()
-                - 20,
-                HEIGHT - 35
-            )
+            (WIDTH - text.get_width() - 20, HEIGHT - 35),
         )
+        return
 
+    if r_hold_progress <= 0:
+        text = font_small.render(
+            f"Maintenir {key_label} 2 sec pour recommencer",
+            True,
+            TEXT_SECONDARY,
+        )
+        screen.blit(
+            text,
+            (WIDTH - text.get_width() - 20, HEIGHT - 35),
+        )
         return
 
     width = 240
     height = 18
-
-    x = (
-        WIDTH
-        - width
-        - 20
-    )
-
+    x = WIDTH - width - 20
     y = HEIGHT - 50
 
-    background = pygame.Rect(
-        x,
-        y,
-        width,
-        height
-    )
+    background = pygame.Rect(x, y, width, height)
+    progress = pygame.Rect(x, y, width * r_hold_progress, height)
 
-    progress = pygame.Rect(
-        x,
-        y,
-        width * r_hold_progress,
-        height
-    )
+    pygame.draw.rect(screen, (40, 40, 50), background, border_radius=5)
+    pygame.draw.rect(screen, PERFECT_COLOR, progress, border_radius=5)
 
-    pygame.draw.rect(
-        screen,
-        (40, 40, 50),
-        background,
-        border_radius=5
-    )
-
-    pygame.draw.rect(
-        screen,
-        (220, 120, 80),
-        progress,
-        border_radius=5
-    )
-
-    text = font_small.render(
-        "Recommencer...",
-        True,
-        TEXT_COLOR
-    )
-
-    screen.blit(
-        text,
-        (
-            x,
-            y - 25
-        )
-    )
+    text = font_small.render("Recommencer...", True, TEXT_COLOR)
+    screen.blit(text, (x, y - 25))
 
 
+# ============================================================
+# FIN DU NIVEAU
+# ============================================================
 # ============================================================
 # FIN DU NIVEAU
 # ============================================================
@@ -2653,73 +2149,60 @@ def update_level_end():
 
 def draw_game_hud():
 
-    damage_surface = (
-        font_big.render(
-            f"Dégâts : {damage_count}",
-            True,
-            TEXT_COLOR
-        )
+    score_surface = font_big.render(
+        f"Score : {rhythm_score()}",
+        True,
+        TEXT_COLOR,
     )
+    screen.blit(score_surface, (20, 20))
 
+    combo_surface = font_big.render(
+        f"Combo x{combo}",
+        True,
+        TEXT_COLOR,
+    )
     screen.blit(
-        damage_surface,
-        (20, 20)
+        combo_surface,
+        (WIDTH - combo_surface.get_width() - 20, 20),
     )
 
-    time_seconds = (
-        get_song_time_ms()
-        / 1000
-    )
-
-    duration_seconds = (
-        level_duration_ms
-        / 1000
-    )
+    time_seconds = get_song_time_ms() / 1000.0
+    duration_seconds = level_duration_ms / 1000.0
 
     info = font_small.render(
-
-        (
-            f"{time_seconds:.1f}"
-            f" / "
-            f"{duration_seconds:.1f} sec"
-            f"   |   "
-            f"{average_bpm:.2f} BPM"
-        ),
-
+        f"{max(0, time_seconds):.1f} / {duration_seconds:.1f} sec"
+        f"   |   {average_bpm:.2f} BPM"
+        f"   |   Hits {notes_hit}   Perfect {perfect_count}   Miss {miss_count}"
+        f"   |   Combo max {max_combo}",
         True,
-        TEXT_SECONDARY
-
+        TEXT_SECONDARY,
     )
+    screen.blit(info, (20, 70))
 
-    screen.blit(
-        info,
-        (20, 70)
-    )
-
-    level_name = font.render(
-        current_level["name"],
-        True,
-        TEXT_COLOR
-    )
-
-    screen.blit(
-        level_name,
-        (
-            WIDTH
-            - level_name.get_width()
-            - 20,
-            20
+    if get_song_time_ms() < 0:
+        draw_centered_text(
+            f"Preparation... {abs(get_song_time_ms()) / 1000:.1f}",
+            font_small,
+            105,
+            TEXT_SECONDARY,
         )
-    )
+
+    if pygame.time.get_ticks() < last_judgement_until:
+        if last_judgement_text == "PERFECT!":
+            judgement_color = PERFECT_COLOR
+        elif last_judgement_text == "HIT":
+            judgement_color = VALID_COLOR
+        else:
+            judgement_color = INVALID_COLOR
+
+        draw_centered_text(
+            last_judgement_text,
+            font_big,
+            HEIGHT // 2 - 60,
+            judgement_color,
+        )
 
     if multiplayer_active:
-        online_score, _ = score_dodge_run(len(notes), damage_count)
-        score_text = font_small.render(
-            f"Score : {online_score} | Serie : {multiplayer_combo}",
-            True,
-            TEXT_COLOR,
-        )
-        screen.blit(score_text, (20, 100))
         ordered_players = sorted(
             multiplayer_players.values(),
             key=lambda player: (player.get("score") or {}).get("score", 0),
@@ -2728,16 +2211,18 @@ def draw_game_hud():
         for index, player in enumerate(ordered_players[:5]):
             stats = player.get("score") or {}
             line = font_small.render(
-                f"{index + 1}. {player['name']} - "
-                f"{stats.get('score', 0)} pts",
+                f"{index + 1}. {player['name']} - {stats.get('score', 0)} pts",
                 True,
                 TEXT_COLOR,
             )
-            screen.blit(line, (WIDTH - line.get_width() - 20, 58 + index * 25))
+            screen.blit(line, (WIDTH - line.get_width() - 20, 108 + index * 25))
     else:
         draw_reset_indicator()
 
 
+# ============================================================
+# MENU PRINCIPAL
+# ============================================================
 # ============================================================
 # MENU PRINCIPAL
 # ============================================================
@@ -2749,13 +2234,13 @@ def draw_main_menu():
     )
 
     draw_centered_text(
-        "MUSIC DODGE",
+        "BEATFORGE",
         font_title,
         100
     )
 
     draw_centered_text(
-        "Esquive les notes",
+        "Jeu de rythme - 4 pistes",
         font,
         180,
         TEXT_SECONDARY
@@ -3148,52 +2633,135 @@ def draw_song_select():
 def draw_settings():
 
     screen.fill(BACKGROUND_COLOR)
-    draw_centered_text("Parametres", font_title, 90)
+    draw_centered_text("Parametres", font_title, 52)
+
+    controls = {}
+    y_positions = [120, 172, 224, 266, 308, 350, 402, 454, 506, 575]
+
+    # Volume
+    selected = settings_index == 0
+    color = WARNING_COLOR if selected else TEXT_SECONDARY
     draw_centered_text(
-        "Volume de la musique",
+        f"Volume : {int(music_volume * 100)} %",
         font,
-        210,
-        TEXT_SECONDARY,
+        y_positions[0],
+        color,
     )
+    controls["volume_minus"] = draw_button("-", WIDTH // 2 - 210, y_positions[0] - 18, 55, 42)
+    controls["volume_plus"] = draw_button("+", WIDTH // 2 + 210, y_positions[0] - 18, 55, 42)
 
-    volume_minus = draw_button("-", WIDTH // 2 - 150, 260, 70, 52)
-    volume_plus = draw_button("+", WIDTH // 2 + 150, 260, 70, 52)
-    bar = pygame.Rect(WIDTH // 2 - 100, 278, 200, 16)
-    pygame.draw.rect(screen, BUTTON_COLOR, bar, border_radius=6)
-    fill = pygame.Rect(
-        bar.x,
-        bar.y,
-        int(bar.width * music_volume),
-        bar.height,
-    )
-    pygame.draw.rect(screen, VALID_COLOR, fill, border_radius=6)
-    volume_label = font.render(f"{int(music_volume * 100)} %", True, TEXT_COLOR)
-    screen.blit(volume_label, volume_label.get_rect(center=(WIDTH // 2, 315)))
-
-    draw_centered_text("Difficulte par defaut", font, 390, TEXT_SECONDARY)
-    difficulty_minus = draw_button("-", WIDTH // 2 - 150, 430, 70, 52)
-    difficulty_plus = draw_button("+", WIDTH // 2 + 150, 430, 70, 52)
-    difficulty_label = font.render(
-        f"{DIFFICULTY_LABELS[selected_difficulty_index]} "
-        f"({selected_difficulty})",
-        True,
-        TEXT_COLOR,
-    )
-    screen.blit(
-        difficulty_label,
-        difficulty_label.get_rect(center=(WIDTH // 2, 456)),
-    )
-
-    back = draw_button("Retour", WIDTH // 2, 545)
+    # Difficulté
+    selected = settings_index == 1
+    color = WARNING_COLOR if selected else TEXT_SECONDARY
     draw_centered_text(
-        "Fleches : modifier | Echap : retour",
+        f"Difficulte : {DIFFICULTY_LABELS[selected_difficulty_index]} ({selected_difficulty})",
+        font,
+        y_positions[1],
+        color,
+    )
+    controls["difficulty_minus"] = draw_button("-", WIDTH // 2 - 210, y_positions[1] - 18, 55, 42)
+    controls["difficulty_plus"] = draw_button("+", WIDTH // 2 + 210, y_positions[1] - 18, 55, 42)
+
+    # Touches des 4 pistes
+    for lane in range(4):
+        index = 2 + lane
+        y = y_positions[index]
+        rect = pygame.Rect(WIDTH // 2 - 250, y - 17, 500, 38)
+        pygame.draw.rect(
+            screen,
+            BUTTON_HOVER_COLOR if settings_index == index else BUTTON_COLOR,
+            rect,
+            border_radius=8,
+        )
+        label = font_small.render(
+            f"Colonne {lane + 1}",
+            True,
+            LANE_COLORS[lane],
+        )
+        key = font.render(lane_key_names[lane].upper(), True, TEXT_COLOR)
+        screen.blit(label, (rect.x + 15, rect.y + 9))
+        screen.blit(key, (rect.right - key.get_width() - 18, rect.y + 5))
+        controls[f"lane_{lane}"] = rect
+
+    # Reset
+    y = y_positions[6]
+    rect = pygame.Rect(WIDTH // 2 - 250, y - 17, 500, 38)
+    pygame.draw.rect(
+        screen,
+        BUTTON_HOVER_COLOR if settings_index == 6 else BUTTON_COLOR,
+        rect,
+        border_radius=8,
+    )
+    screen.blit(font_small.render("Reset", True, TEXT_COLOR), (rect.x + 15, rect.y + 9))
+    key = font.render(reset_key_name.upper(), True, WARNING_COLOR)
+    screen.blit(key, (rect.right - key.get_width() - 18, rect.y + 5))
+    controls["reset"] = rect
+
+    # Toggles
+    toggles = [
+        ("Maintenir pour reset", hold_to_reset, 7, "hold"),
+        ("Afficher les touches sous les pistes", show_key_below_row, 8, "show_keys"),
+    ]
+    for label_text, value, index, key_name in toggles:
+        y = y_positions[index]
+        rect = pygame.Rect(WIDTH // 2 - 250, y - 17, 500, 38)
+        pygame.draw.rect(
+            screen,
+            BUTTON_HOVER_COLOR if settings_index == index else BUTTON_COLOR,
+            rect,
+            border_radius=8,
+        )
+        screen.blit(
+            font_small.render(label_text, True, TEXT_COLOR),
+            (rect.x + 15, rect.y + 9),
+        )
+        value_surface = font.render(
+            "ON" if value else "OFF",
+            True,
+            VALID_COLOR if value else INVALID_COLOR,
+        )
+        screen.blit(
+            value_surface,
+            (rect.right - value_surface.get_width() - 18, rect.y + 5),
+        )
+        controls[key_name] = rect
+
+    controls["back"] = draw_button(
+        "Retour",
+        WIDTH // 2,
+        y_positions[9] - 15,
+        selected=(settings_index == 9),
+    )
+
+    if waiting_for_keybind is not None:
+        overlay = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
+        overlay.fill((0, 0, 0, 185))
+        screen.blit(overlay, (0, 0))
+        draw_centered_text(
+            "Appuyez sur une touche",
+            font_big,
+            HEIGHT // 2 - 20,
+            PERFECT_COLOR,
+        )
+        draw_centered_text(
+            "Echap pour annuler",
+            font_small,
+            HEIGHT // 2 + 35,
+            TEXT_SECONDARY,
+        )
+
+    draw_centered_text(
+        "Haut/Bas : choisir | Entree : modifier | Echap : retour",
         font_small,
-        HEIGHT - 35,
+        HEIGHT - 25,
         TEXT_SECONDARY,
     )
-    return volume_minus, volume_plus, difficulty_minus, difficulty_plus, back
+    return controls
 
 
+# ============================================================
+# MENU SÉLECTION NIVEAU
+# ============================================================
 # ============================================================
 # MENU SÉLECTION NIVEAU
 # ============================================================
@@ -3412,22 +2980,9 @@ def draw_level_select():
 
 def draw_results():
 
-    screen.fill(
-        BACKGROUND_COLOR
-    )
-
-    draw_centered_text(
-        "Niveau terminé",
-        font_title,
-        75
-    )
-
-    draw_centered_text(
-        current_level["name"],
-        font,
-        170,
-        TEXT_SECONDARY
-    )
+    screen.fill(BACKGROUND_COLOR)
+    draw_centered_text("Niveau terminé", font_title, 60)
+    draw_centered_text(current_level["name"], font, 130, TEXT_SECONDARY)
 
     if multiplayer_active:
         if multiplayer_results:
@@ -3438,49 +2993,36 @@ def draw_results():
                     f"{result['accuracy'] * 100:.1f}% | "
                     f"combo {result['max_combo']}",
                     font_small,
-                    210 + index * 34,
+                    190 + index * 34,
                     TEXT_COLOR,
                 )
         else:
             draw_centered_text(
                 "Resultats en attente des autres joueurs...",
                 font,
-                270,
+                250,
                 TEXT_SECONDARY,
             )
     else:
-        draw_centered_text(
-            f"Dégâts pris : {damage_count}",
-            font_big,
-            260,
-            TEXT_COLOR
-        )
+        draw_centered_text(f"Score : {rhythm_score()}", font_big, 210, TEXT_COLOR)
+        draw_centered_text(f"Notes touchees : {notes_hit}", font, 270, TEXT_COLOR)
+        draw_centered_text(f"Perfect : {perfect_count}", font, 308, PERFECT_COLOR)
+        draw_centered_text(f"Combo max : {max_combo}", font, 346, TEXT_COLOR)
+        draw_centered_text(f"Notes ratees : {miss_count}", font, 384, INVALID_COLOR)
 
     if multiplayer_active:
-        replay_rect = draw_button(
-            "Quitter la partie",
-            WIDTH // 2,
-            570,
-        )
+        replay_rect = draw_button("Quitter la partie", WIDTH // 2, 570)
         menu_rect = pygame.Rect(0, 0, 0, 0)
     else:
-        replay_rect = draw_button(
-            "Rejouer",
-            WIDTH // 2,
-            370
-        )
-        menu_rect = draw_button(
-            "Menu principal",
-            WIDTH // 2,
-            450
-        )
+        replay_rect = draw_button("Rejouer", WIDTH // 2, 485)
+        menu_rect = draw_button("Menu principal", WIDTH // 2, 555)
 
-    return (
-        replay_rect,
-        menu_rect
-    )
+    return replay_rect, menu_rect
 
 
+# ============================================================
+# BOUCLE PRINCIPALE
+# ============================================================
 # ============================================================
 # BOUCLE PRINCIPALE
 # ============================================================
@@ -3729,25 +3271,51 @@ while running:
 
         elif game_state == STATE_SETTINGS:
 
-            if event.type == pygame.KEYDOWN:
+            if waiting_for_keybind is not None:
+                if event.type == pygame.KEYDOWN:
+                    if event.key == pygame.K_ESCAPE:
+                        waiting_for_keybind = None
+                    else:
+                        assign_keybind(waiting_for_keybind, event.key)
+                        waiting_for_keybind = None
+                continue
 
+            if event.type == pygame.KEYDOWN:
                 if event.key == pygame.K_ESCAPE:
                     game_state = STATE_MAIN_MENU
 
                 elif event.key == pygame.K_UP:
-                    settings_index = (settings_index - 1) % 2
+                    settings_index = (settings_index - 1) % 10
 
                 elif event.key == pygame.K_DOWN:
-                    settings_index = (settings_index + 1) % 2
+                    settings_index = (settings_index + 1) % 10
 
                 elif event.key in (pygame.K_LEFT, pygame.K_RIGHT):
                     direction = -1 if event.key == pygame.K_LEFT else 1
                     if settings_index == 0:
                         set_music_volume(music_volume + direction * 0.1)
-                    else:
-                        set_selected_difficulty(
-                            selected_difficulty_index + direction
-                        )
+                    elif settings_index == 1:
+                        set_selected_difficulty(selected_difficulty_index + direction)
+                    elif settings_index == 7:
+                        hold_to_reset = not hold_to_reset
+                        save_app_settings()
+                    elif settings_index == 8:
+                        show_key_below_row = not show_key_below_row
+                        save_app_settings()
+
+                elif event.key == pygame.K_RETURN:
+                    if 2 <= settings_index <= 5:
+                        waiting_for_keybind = settings_index - 2
+                    elif settings_index == 6:
+                        waiting_for_keybind = 4
+                    elif settings_index == 7:
+                        hold_to_reset = not hold_to_reset
+                        save_app_settings()
+                    elif settings_index == 8:
+                        show_key_below_row = not show_key_below_row
+                        save_app_settings()
+                    elif settings_index == 9:
+                        game_state = STATE_MAIN_MENU
 
         elif game_state == STATE_IMPORTING:
 
@@ -3767,48 +3335,27 @@ while running:
 
             if event.type == pygame.KEYDOWN:
 
-                if event.key in (
-                    pygame.K_LEFT,
-                    pygame.K_q,
-                    pygame.K_a
-                ):
-
-                    player_lane -= 1
-
-                    player_lane = max(
-                        0,
-                        player_lane
-                    )
-
-                elif event.key in (
-                    pygame.K_RIGHT,
-                    pygame.K_d
-                ):
-
-                    player_lane += 1
-
-                    player_lane = min(
-                        NB_LANES - 1,
-                        player_lane
-                    )
-
-                elif (
-                    event.key
-                    == pygame.K_SPACE
-                ):
-
-                    start_jump()
-
-                elif (
-                    event.key
-                    == pygame.K_ESCAPE
-                ):
-
+                if event.key == pygame.K_ESCAPE:
                     if multiplayer_active:
                         leave_multiplayer()
                     else:
                         stop_music()
                         game_state = STATE_MAIN_MENU
+                    continue
+
+                # Reset instantané si l'option de maintien est désactivée.
+                if (
+                    not multiplayer_active
+                    and not hold_to_reset
+                    and event.key == reset_key_code()
+                ):
+                    reset_level()
+                    continue
+
+                for lane in range(4):
+                    if event.key == lane_key_code(lane):
+                        handle_lane_press(lane)
+                        break
 
         # ====================================================
         # RÉSULTATS
@@ -3849,25 +3396,24 @@ while running:
 
     if game_state == STATE_PLAYING:
 
-        update_player()
+        # Démarrage différé de la musique après le pré-roll.
+        if not multiplayer_music_started and get_song_time_ms() >= 0:
+            play_level_music()
+            multiplayer_music_started = True
 
-        update_jump()
-
-        if multiplayer_active and not multiplayer_music_started:
-            if get_song_time_ms() >= 0:
-                play_level_music()
-                multiplayer_music_started = True
+        update_audio_mistake()
+        update_missed_notes()
 
         reset_happened = False
         if not multiplayer_active:
             reset_happened = update_reset_hold()
 
         if not reset_happened:
-
             update_level_end()
 
         if multiplayer_active and multiplayer_session is not None:
-            score, accuracy = score_dodge_run(len(notes), damage_count)
+            score = rhythm_score()
+            accuracy = rhythm_accuracy()
             now_ticks = pygame.time.get_ticks()
             if (
                 get_song_time_ms() >= 0
@@ -3878,7 +3424,7 @@ while running:
                     "send_score",
                     score,
                     accuracy,
-                    multiplayer_max_combo,
+                    max_combo,
                 )
 
     if (
@@ -3887,12 +3433,13 @@ while running:
         and not multiplayer_finish_sent
         and multiplayer_session is not None
     ):
-        score, accuracy = score_dodge_run(len(notes), damage_count)
+        score = rhythm_score()
+        accuracy = rhythm_accuracy()
         multiplayer_session.send(
             "finish",
             score,
             accuracy,
-            multiplayer_max_combo,
+            max_combo,
         )
         multiplayer_finish_sent = True
 
@@ -4013,30 +3560,44 @@ while running:
 
     elif game_state == STATE_SETTINGS:
 
-        (
-            volume_minus,
-            volume_plus,
-            difficulty_minus,
-            difficulty_plus,
-            back_rect,
-        ) = draw_settings()
-        for event in events:
-            if event.type != pygame.MOUSEBUTTONDOWN or event.button != 1:
-                continue
-            if volume_minus.collidepoint(event.pos):
-                set_music_volume(music_volume - 0.1)
-                settings_index = 0
-            elif volume_plus.collidepoint(event.pos):
-                set_music_volume(music_volume + 0.1)
-                settings_index = 0
-            elif difficulty_minus.collidepoint(event.pos):
-                set_selected_difficulty(selected_difficulty_index - 1)
-                settings_index = 1
-            elif difficulty_plus.collidepoint(event.pos):
-                set_selected_difficulty(selected_difficulty_index + 1)
-                settings_index = 1
-            elif back_rect.collidepoint(event.pos):
-                game_state = STATE_MAIN_MENU
+        settings_controls = draw_settings()
+        if waiting_for_keybind is None:
+            for event in events:
+                if event.type != pygame.MOUSEBUTTONDOWN or event.button != 1:
+                    continue
+
+                if settings_controls["volume_minus"].collidepoint(event.pos):
+                    set_music_volume(music_volume - 0.1)
+                    settings_index = 0
+                elif settings_controls["volume_plus"].collidepoint(event.pos):
+                    set_music_volume(music_volume + 0.1)
+                    settings_index = 0
+                elif settings_controls["difficulty_minus"].collidepoint(event.pos):
+                    set_selected_difficulty(selected_difficulty_index - 1)
+                    settings_index = 1
+                elif settings_controls["difficulty_plus"].collidepoint(event.pos):
+                    set_selected_difficulty(selected_difficulty_index + 1)
+                    settings_index = 1
+                else:
+                    for lane in range(4):
+                        if settings_controls[f"lane_{lane}"].collidepoint(event.pos):
+                            settings_index = 2 + lane
+                            waiting_for_keybind = lane
+                            break
+                    else:
+                        if settings_controls["reset"].collidepoint(event.pos):
+                            settings_index = 6
+                            waiting_for_keybind = 4
+                        elif settings_controls["hold"].collidepoint(event.pos):
+                            settings_index = 7
+                            hold_to_reset = not hold_to_reset
+                            save_app_settings()
+                        elif settings_controls["show_keys"].collidepoint(event.pos):
+                            settings_index = 8
+                            show_key_below_row = not show_key_below_row
+                            save_app_settings()
+                        elif settings_controls["back"].collidepoint(event.pos):
+                            game_state = STATE_MAIN_MENU
 
     elif game_state == STATE_IMPORTING:
 
@@ -4149,8 +3710,6 @@ while running:
         draw_depth_lines()
 
         update_and_draw_notes()
-
-        draw_player()
 
         draw_game_hud()
 
