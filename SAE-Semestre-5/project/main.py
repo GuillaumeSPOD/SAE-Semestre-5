@@ -484,31 +484,32 @@ def scan_stored_songs():
 def open_song_library():
 
     global game_state
-    global level_select_message
-    global levels
-    global selected_level_index
     global selected_song_index
     global stored_songs
 
+    # La bibliothèque "Jouer" utilise uniquement la base SQLite
+    # et les fichiers gérés par la version équipe.
+    #
+    # On ne retombe plus sur scan_levels() / les dossiers locaux :
+    # l'import WAV et la base de données restent la source de vérité.
     try:
         stored_songs = scan_stored_songs()
+
         if stored_songs:
             selected_song_index = min(
                 selected_song_index,
                 len(stored_songs) - 1,
             )
-            game_state = STATE_SONG_SELECT
-            return
+        else:
+            selected_song_index = 0
 
-        levels = scan_levels()
-        selected_level_index = 0
-        level_select_message = (
-            "Aucune musique en base; affichage des niveaux locaux."
-        )
-        game_state = STATE_LEVEL_SELECT
+        game_state = STATE_SONG_SELECT
+
     except (OSError, sqlite3.Error) as error:
-        level_select_message = f"Impossible de lire la bibliotheque : {error}"
-        game_state = STATE_LEVEL_SELECT
+        print(f"[BIBLIOTHEQUE] Impossible de lire la base : {error}")
+        stored_songs = []
+        selected_song_index = 0
+        game_state = STATE_SONG_SELECT
 
 
 def draw_centered_text(
