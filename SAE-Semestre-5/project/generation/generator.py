@@ -43,7 +43,7 @@ def get_amplitude_threshold_list(spectrogramme, taken_frame_interval_lenght):
 	max_list = np.max(spectrogramme, axis=0)
 	size = 2 * taken_frame_interval_lenght + 1
 	local_max = maximum_filter1d(max_list, size=size, mode="constant", cval=0)
-	return local_max - 0.8 - (difficulty * 2 / 50) - intensity_boost_list
+	return local_max - (difficulty * 2 / 50) - intensity_boost_list
 
 
 
@@ -87,7 +87,7 @@ def approximative_multiples(value:int):
 #We try to determine which candidates are actually notes
 def determine_notes_in_frame(spectrogramme, frame:int, threshold, frames_since_last_note):
 	
-	candidate_frequency = determine_candidates(spectrogramme, frame, max(30, threshold - sqrt(frames_since_last_note)/5))
+	candidate_frequency = determine_candidates(spectrogramme, frame, max(30, threshold - sqrt(frames_since_last_note) + 3))
 	candidate_weights = []
 	
 	if (candidate_frequency == []):
@@ -149,6 +149,7 @@ def determine_all_notes(spectrogramme):
 	frames_since_last_note = 0
 	notes_in_frame = []
 	threshold_list = get_amplitude_threshold_list(spectrogramme, 20)
+	regression_rate = min(difficulty/100, 0.90)
 	
 	
 	for frame in range(0, len(spectrogramme[0])):
@@ -160,7 +161,7 @@ def determine_all_notes(spectrogramme):
 			frames_since_last_note+=1
 		
 		else:
-			frames_since_last_note=frames_since_last_note//2
+			frames_since_last_note=frames_since_last_note * regression_rate
 		
 		liste_notes.append(notes_in_frame)
 
