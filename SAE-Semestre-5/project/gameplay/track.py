@@ -1,7 +1,4 @@
 """Rendu de la piste (scene, routes, recepteurs, notes).
-
-Uniquement de l'affichage : la geometrie (positions des notes, ligne de
-frappe...) est identique a la version precedente.
 """
 
 import math
