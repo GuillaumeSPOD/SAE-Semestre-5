@@ -185,3 +185,115 @@ def best_scores(
         (level_id, limit),
     ).fetchall()
     return [dict(row) for row in rows]
+
+
+# ---------------------------------------------------------------- statistiques
+
+def player_stats(connection: sqlite3.Connection) -> dict:
+    """Statistiques globales du joueur, calculees sur tous ses scores.
+
+    Renvoie un dict (les valeurs sont None quand il n'y a aucune partie) :
+      - games, total_ms (temps de jeu), last_played (date de la derniere partie) ;
+      - average_accuracy, best_combo ;
+      - best_score, best_score_title, best_score_difficulty (le meilleur score
+        tous niveaux confondus, et sur quel niveau il a ete fait) ;
+      - average_difficulty, favorite_difficulty, favorite_difficulty_games ;
+      - favorite_song, favorite_song_games (musique la plus jouee).
+    """
+    row = connection.execute(
+        """
+        SELECT COUNT(*)                       AS games,
+               COALESCE(SUM(s.duration_ms), 0) AS total_ms,
+               MAX(sc.played_at)              AS last_played,
+               AVG(sc.accuracy)               AS average_accuracy,
+               MAX(sc.max_combo)              AS best_combo,
+               AVG(l.difficulty)              AS average_difficulty
+        FROM scores AS sc
+        JOIN levels AS l ON l.id = sc.level_id
+        JOIN songs  AS s ON s.id = l.song_id
+        """
+    ).fetchone()
+    stats = dict(row)
+
+    best = connection.execute(
+        """
+        SELECT sc.score, s.title, l.difficulty
+        FROM scores AS sc
+        JOIN levels AS l ON l.id = sc.level_id
+        JOIN songs  AS s ON s.id = l.song_id
+        ORDER BY sc.score DESC, sc.played_at ASC
+        LIMIT 1
+        """
+    ).fetchone()
+    stats["best_score"] = best["score"] if best else None
+    stats["best_score_title"] = best["title"] if best else None
+    stats["best_score_difficulty"] = best["difficulty"] if best else None
+
+    difficulty = connection.execute(
+        """
+        SELECT l.difficulty, COUNT(*) AS games
+        FROM scores AS sc
+        JOIN levels AS l ON l.id = sc.level_id
+        GROUP BY l.difficulty
+        ORDER BY games DESC, l.difficulty
+        LIMIT 1
+        """
+    ).fetchone()
+    stats["favorite_difficulty"] = difficulty["difficulty"] if difficulty else None
+    stats["favorite_difficulty_games"] = difficulty["games"] if difficulty else 0
+
+    favorite = connection.execute(
+        """
+        SELECT s.title, COUNT(*) AS games
+        FROM scores AS sc
+        JOIN levels AS l ON l.id = sc.level_id
+        JOIN songs  AS s ON s.id = l.song_id
+        GROUP BY s.id
+        ORDER BY games DESC, s.title COLLATE NOCASE
+        LIMIT 1
+        """
+    ).fetchone()
+    stats["favorite_song"] = favorite["title"] if favorite else None
+    stats["favorite_song_games"] = favorite["games"] if favorite else 0
+    return stats
+
+
+def score_history(connection: sqlite3.Connection, level_id: int | None = None) -> list[dict]:
+    """Toutes les parties, dans l'ordre ou elles ont ete jouees.
+
+    Avec level_id : seulement les parties de ce niveau (pour la courbe de progression).
+    """
+    query = "SELECT id, level_id, score, accuracy, max_combo, played_at FROM scores"
+    params: tuple = ()
+    if level_id is not None:
+        query += " WHERE level_id = ?"
+        params = (level_id,)
+    rows = connection.execute(query + " ORDER BY id", params).fetchall()
+    return [dict(row) for row in rows]
+
+
+def level_summaries(connection: sqlite3.Connection) -> list[dict]:
+    """Tous les niveaux generes, avec un resume de leurs scores.
+
+    Un niveau jamais joue a games = 0 et best_score = None.
+    Tri : par titre de musique, puis par difficulte.
+    """
+    rows = connection.execute(
+        """
+        SELECT l.id                AS level_id,
+               l.song_id,
+               s.title,
+               l.difficulty,
+               l.generator_version,
+               COUNT(sc.id)        AS games,
+               MAX(sc.score)       AS best_score,
+               MAX(sc.accuracy)    AS best_accuracy,
+               MAX(sc.played_at)   AS last_played
+        FROM levels AS l
+        JOIN songs  AS s ON s.id = l.song_id
+        LEFT JOIN scores AS sc ON sc.level_id = l.id
+        GROUP BY l.id
+        ORDER BY s.title COLLATE NOCASE, l.difficulty, l.generator_version
+        """
+    ).fetchall()
+    return [dict(row) for row in rows]

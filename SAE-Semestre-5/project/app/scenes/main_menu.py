@@ -11,6 +11,7 @@ ENTRIES = (
     ("Solo", "song_select", "right"),
     ("Multijoueur", "mp_setup", "down"),
     ("Generer un niveau", "generate", "up"),
+    ("Statistiques", "stats", "up_left"),
     ("Parametres", "settings", "left"),
     ("Quitter", None, None),
 )
@@ -24,7 +25,7 @@ class MainMenuScene(Scene):
         self.index = 0
         self.time = 0.0
         self.buttons = [
-            Button(label, WIDTH // 2, 255 + i * 70, arrow=arrow)
+            Button(label, WIDTH // 2, 230 + i * 64, arrow=arrow)
             for i, (label, _, arrow) in enumerate(ENTRIES)
         ]
 

@@ -16,6 +16,7 @@ from app.scenes.multiplayer import (
 from app.scenes.results import ResultsScene
 from app.scenes.settings import SettingsScene
 from app.scenes.song_select import SongSelectScene
+from app.scenes.stats import StatsScene
 from app.state import AppState
 from app.ui.theme import WIDTH, HEIGHT
 
@@ -37,6 +38,7 @@ def build_manager():
     manager.register("song_select", SongSelectScene(manager))
     manager.register("generate", GenerateScene(manager))
     manager.register("settings", SettingsScene(manager))
+    manager.register("stats", StatsScene(manager))
     manager.register("mp_setup", MultiplayerSetupScene(manager))
     manager.register("mp_connecting", MultiplayerConnectingScene(manager))
     manager.register("mp_music", MultiplayerMusicScene(manager))

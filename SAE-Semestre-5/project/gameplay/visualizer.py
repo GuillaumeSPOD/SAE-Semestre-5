@@ -4,6 +4,7 @@ import numpy as np
 import pygame
 
 from app import audio
+from app.ui import theme
 from app.ui.theme import WIDTH
 from gameplay.track import HORIZON_Y
 from utils.mathutil import clamp, lerp
@@ -22,6 +23,8 @@ class AudioVisualizer:
         self.path = None
         self.samples = []
         self.bars = [0.0] * BAR_COUNT
+        self._layer = None
+        self._colors = None
 
     def prepare(self, audio_path):
         self.available = False
@@ -72,13 +75,29 @@ class AudioVisualizer:
         index = int(clamp(int(song_time_ms / WINDOW_MS), 0, len(self.samples) - 1))
         return self.samples[index]
 
+    def _bar_colors(self):
+        if self._colors is None:
+            colors = []
+            half = (BAR_COUNT - 1) / 2.0
+            for i in range(BAR_COUNT):
+                t = abs(i - half) / half
+                colors.append(theme.mix(theme.ACCENT, theme.ACCENT_BLUE, t ** 0.8))
+            self._colors = colors
+        return self._colors
+
     def draw(self, surface, song_time_ms):
         if not self.available:
             return
         amplitude = self.amplitude(song_time_ms)
         bar_space = TOTAL_WIDTH / BAR_COUNT
-        bar_width = bar_space * 0.65
+        bar_width = bar_space * 0.62
         start_x = WIDTH / 2 - TOTAL_WIDTH / 2
+
+        if self._layer is None:
+            self._layer = pygame.Surface((TOTAL_WIDTH, MAX_HEIGHT + 4), pygame.SRCALPHA)
+        layer = self._layer
+        layer.fill((0, 0, 0, 0))
+        colors = self._bar_colors()
 
         for i in range(BAR_COUNT):
             wave = math.sin(i * 0.75 + song_time_ms * 0.008) * 0.25 + 0.75
@@ -88,7 +107,16 @@ class AudioVisualizer:
             self.bars[i] += (target - self.bars[i]) * SMOOTHING
             value = self.bars[i]
             height = lerp(MIN_HEIGHT, MAX_HEIGHT, value)
-            rect = pygame.Rect(int(start_x + i * bar_space), int(HORIZON_Y - height),
-                               max(1, int(bar_width)), int(height))
-            color = (50, min(255, int(100 + value * 155)), 255)
-            pygame.draw.rect(surface, color, rect, border_radius=3)
+            x = int(i * bar_space + (bar_space - bar_width) / 2)
+            top = int(MAX_HEIGHT + 4 - height)
+            color = theme.mix(theme.scale_color(colors[i], 0.55), colors[i], 0.3 + 0.7 * value)
+            rect = pygame.Rect(x, top, max(1, int(bar_width)), int(height))
+            pygame.draw.rect(layer, (*color, 175), rect, border_radius=3)
+            cap = pygame.Rect(x, top, max(1, int(bar_width)), 3)
+            pygame.draw.rect(layer, (*theme.mix(color, (255, 255, 255), 0.6), 235), cap,
+                             border_radius=2)
+
+        pos = (int(start_x), int(HORIZON_Y - MAX_HEIGHT - 4))
+        glow = theme.blur_surface(layer, 5)
+        surface.blit(glow, pos, special_flags=pygame.BLEND_RGB_ADD)
+        surface.blit(layer, pos)

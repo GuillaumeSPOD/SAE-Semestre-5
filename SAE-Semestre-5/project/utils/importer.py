@@ -25,15 +25,27 @@ from pathlib import Path
 
 from config import COLUMNS, MAX_AUDIO_SIZE_BYTES, SONGS_DIR
 from data import repo
-from generation import pipeline
 from utils.hashing import sha256_file
-from utils.jobs import LevelJob
 from utils.validation import normalize_level_columns
 import traceback
 
 ACCEPTED_EXTENSIONS = {".wav"}  # le generateur n'accepte que le WAV
 
 GENERIC_ERROR = "Impossible de lire ce fichier audio."
+MISSING_LIBS_ERROR = "Generation impossible : installez librosa (pip install librosa)."
+
+
+def _load_generator():
+    """Charge le generateur (pipeline et LevelJob) seulement quand on en a besoin.
+
+    Le generateur depend de librosa, numpy et scipy. En le chargeant ici plutot
+    qu'en haut du fichier, le reste du jeu (jouer un niveau deja genere)
+    fonctionne meme si ces bibliotheques ne sont pas installees.
+    """
+    from generation import pipeline
+    from utils.jobs import LevelJob
+
+    return pipeline, LevelJob
 
 
 class SongImport:
@@ -43,8 +55,9 @@ class SongImport:
     DONE = "termine"
     ERROR = "erreur"
 
-    def __init__(self, connection, path, difficulty, job_factory=LevelJob):
-        # job_factory permet aux tests de remplacer le vrai generateur.
+    def __init__(self, connection, path, difficulty, job_factory=None):
+        # job_factory permet aux tests de remplacer le vrai generateur
+        # (par defaut : LevelJob).
         self.connection = connection
         self.path = Path(path)
         self.difficulty = difficulty
@@ -54,6 +67,7 @@ class SongImport:
         self.from_cache = False  # True si le niveau existait deja en base
         self.audio_hash = None
         self._job = None
+        self._pipeline = None
 
         # 1. Verifier le fichier
         error = check_audio_file(self.path)
@@ -68,8 +82,18 @@ class SongImport:
             self._fail(GENERIC_ERROR)
             return
 
-        # 3. Niveau deja genere ? Alors pas besoin de regenerer.
-        cached_id = pipeline.find_cached(connection, self.audio_hash, difficulty)
+        # 3. Charger le generateur maintenant (il a besoin de librosa)
+        try:
+            self._pipeline, level_job = _load_generator()
+        except ImportError as error:
+            print(f"[IMPORT] {error}")
+            self._fail(MISSING_LIBS_ERROR)
+            return
+        if job_factory is None:
+            job_factory = level_job
+
+        # 4. Niveau deja genere ? Alors pas besoin de regenerer.
+        cached_id = self._pipeline.find_cached(connection, self.audio_hash, difficulty)
         if cached_id is not None:
             self.level_id = cached_id
             self.from_cache = True
@@ -77,7 +101,7 @@ class SongImport:
             self.message = "Niveau deja disponible."
             return
 
-        # 4. Sinon, lancer la generation en arriere-plan
+        # 5. Sinon, lancer la generation en arriere-plan
         self._job = job_factory(self.path, difficulty, self.audio_hash)
         self.message = "Generation du niveau en cours..."
 
@@ -86,14 +110,14 @@ class SongImport:
         if self.state != self.PENDING or not self._job.done:
             return self.state
 
-        # 5. La generation est finie : erreur ou niveau ?
+        # 6. La generation est finie : erreur ou niveau ?
         if self._job.error is not None:
             self._fail(friendly_message(self._job.error))
             return self.state
 
-        # 6. Enregistrer (dans le thread principal)
+        # 7. Enregistrer (dans le thread principal)
         try:
-            self.level_id = pipeline.store_level(self.connection, self.path, self._job.level)
+            self.level_id = self._pipeline.store_level(self.connection, self.path, self._job.level)
         except (OSError, sqlite3.Error):
             self._fail("Impossible d'enregistrer le niveau.")
             return self.state

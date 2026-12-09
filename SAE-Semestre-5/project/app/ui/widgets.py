@@ -1,3 +1,5 @@
+import math
+
 import pygame
 
 from app.ui import theme
@@ -11,9 +13,16 @@ def _draw_arrow(surface, cx, cy, direction, color, size=7):
         points = [(cx + size, cy - size), (cx - size, cy), (cx + size, cy + size)]
     elif direction == "down":
         points = [(cx - size, cy - size), (cx + size, cy - size), (cx, cy + size)]
+    elif direction == "up_left":
+        # fleche en diagonale (vers le haut et la gauche)
+        points = [(cx - size, cy - size), (cx + size // 2, cy - size), (cx - size, cy + size // 2)]
     else:
         points = [(cx - size, cy + size), (cx + size, cy + size), (cx, cy - size)]
     pygame.draw.polygon(surface, color, points)
+
+
+_ARROW_DIR = {"right": (1, 0), "left": (-1, 0), "down": (0, 1), "up": (0, -1),
+              "up_left": (-0.7, -0.7)}
 
 
 class Button:
@@ -38,15 +47,23 @@ class Button:
 
     def draw(self, surface):
         color = self.color if self.enabled else (110, 100, 130)
-        theme.draw_panel(surface, self.rect, color, self.glow)
-        theme.draw_text(
-            surface, self.label, 26,
-            theme.TEXT if self.enabled else (150, 140, 170),
-            anchor="center", pos=self.rect.center,
-        )
+        g = clamp(self.glow, 0.0, 1.0)
+        # le bouton s'elargit legerement quand il est actif
+        rect = self.rect.inflate(int(18 * g), int(4 * g))
+        theme.draw_panel(surface, rect, color, g)
+        if self.enabled:
+            text_color = theme.mix(theme.TEXT_DIM, theme.TEXT, 0.5 + 0.5 * g)
+        else:
+            text_color = (150, 140, 170)
+        theme.draw_text(surface, self.label, 26, text_color,
+                        anchor="center", pos=rect.center)
         if self.arrow:
-            _draw_arrow(surface, self.rect.right - 28, self.rect.centery,
-                        self.arrow, color)
+            t = pygame.time.get_ticks() / 1000.0
+            dx, dy = _ARROW_DIR.get(self.arrow, (0, 0))
+            bounce = math.sin(t * 6.0) * 3.0 * g
+            _draw_arrow(surface, int(rect.right - 30 + dx * bounce),
+                        int(rect.centery + dy * bounce), self.arrow,
+                        theme.mix(theme.scale_color(color, 0.7), color, g))
 
 
 class Slider:
@@ -80,15 +97,24 @@ class Slider:
         return False
 
     def draw(self, surface):
-        track = self.rect
-        pygame.draw.rect(surface, (15, 5, 40), track, border_radius=6)
+        bar = self.rect
+        radius = bar.h // 2 + 1
+        pygame.draw.rect(surface, (12, 6, 32), bar, border_radius=radius)
         span = max(1, self.maximum - self.minimum)
         ratio = (self.value - self.minimum) / span
-        fill = pygame.Rect(track.x, track.y, int(track.w * ratio), track.h)
+        fill = pygame.Rect(bar.x, bar.y, int(bar.w * ratio), bar.h)
         if fill.w > 0:
-            pygame.draw.rect(surface, self.color, fill, border_radius=6)
-        pygame.draw.rect(surface, theme.TEXT, track, 1, border_radius=6)
-        knob = pygame.Rect(0, 0, 16, track.h + 12)
-        knob.center = (track.x + int(track.w * ratio), track.centery)
-        theme.draw_glow_rect(surface, knob, self.color, 1.0, radius=6)
-        pygame.draw.rect(surface, theme.TEXT, knob, border_radius=6)
+            pygame.draw.rect(surface, theme.scale_color(self.color, 0.75), fill,
+                             border_radius=radius)
+            top = pygame.Rect(fill.x, fill.y, fill.w, max(1, fill.h // 2))
+            pygame.draw.rect(surface, self.color, top,
+                             border_top_left_radius=radius,
+                             border_top_right_radius=radius)
+        pygame.draw.rect(surface, theme.mix(self.color, (60, 50, 90), 0.6), bar, 1,
+                         border_radius=radius)
+        cx, cy = bar.x + int(bar.w * ratio), bar.centery
+        knob_r = bar.h // 2 + 7 + (2 if self.dragging else 0)
+        glow = theme.make_alpha_glow(knob_r * 2, self.color, 2.0, 150)
+        surface.blit(glow, (cx - glow.get_width() // 2, cy - glow.get_height() // 2))
+        pygame.draw.circle(surface, self.color, (cx, cy), knob_r)
+        pygame.draw.circle(surface, theme.TEXT, (cx, cy), knob_r - 3)

@@ -8,7 +8,7 @@ import unittest
 from types import SimpleNamespace
 
 from data import db, repo
-from utils.scores import save_solo_score
+from utils.scores import grade, save_solo_score
 
 HASH = "a" * 64
 HAS_PYGAME = importlib.util.find_spec("pygame") is not None
@@ -58,9 +58,11 @@ class SaveSoloScoreTest(unittest.TestCase):
         self.assertEqual(saved[0]["mode"], "solo")
 
     def test_better_score_is_a_record(self) -> None:
-        save_solo_score(self.conn, self.level_id, FakeScore(500))
+        first = save_solo_score(self.conn, self.level_id, FakeScore(500))
+        self.assertIsNone(first["previous_best"])
         result = save_solo_score(self.conn, self.level_id, FakeScore(800))
         self.assertTrue(result["is_record"])
+        self.assertEqual(result["previous_best"], 500)
         self.assertFalse(result["first"])
         self.assertEqual(result["best"][0]["id"], result["score_id"])
 
@@ -78,6 +80,18 @@ class SaveSoloScoreTest(unittest.TestCase):
         # Partie sans aucune note touchee : precision 0, combo 0.
         result = save_solo_score(self.conn, self.level_id, FakeScore(0, 0.0, 0))
         self.assertEqual(result["best"][0]["score"], 0)
+
+
+class GradeTest(unittest.TestCase):
+    def test_grades(self) -> None:
+        self.assertEqual(grade(1.0), "S")
+        self.assertEqual(grade(0.95), "S")
+        self.assertEqual(grade(0.94), "A")
+        self.assertEqual(grade(0.85), "A")
+        self.assertEqual(grade(0.70), "B")
+        self.assertEqual(grade(0.50), "C")
+        self.assertEqual(grade(0.49), "D")
+        self.assertEqual(grade(0.0), "D")
 
 
 @unittest.skipUnless(HAS_PYGAME, "pygame n'est pas installe")
@@ -120,6 +134,16 @@ class ResultsSceneTest(unittest.TestCase):
         self.scene.on_enter()
         self.assertEqual(self.count(), 2)
         self.assertEqual(self.scene.score_message, "Nouveau record !")
+        self.assertTrue(self.scene.is_record)
+        self.assertEqual(self.scene.previous_best, 500)
+
+    def test_animation_restarts_on_each_game(self) -> None:
+        self.scene.on_enter()
+        self.scene.update(2.0)
+        self.assertEqual(self.scene.progress(), 1.0)   # le score a fini de defiler
+        self.gameplay.game_start_ticks = 5000
+        self.scene.on_enter()
+        self.assertEqual(self.scene.progress(), 0.0)   # il repart de 0
 
     def test_multiplayer_does_not_save_locally(self) -> None:
         self.manager.mp.active = True
