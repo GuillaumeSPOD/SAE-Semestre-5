@@ -13,12 +13,16 @@ def _draw_arrow(surface, cx, cy, direction, color, size=7):
         points = [(cx + size, cy - size), (cx - size, cy), (cx + size, cy + size)]
     elif direction == "down":
         points = [(cx - size, cy - size), (cx + size, cy - size), (cx, cy + size)]
+    elif direction == "up_left":
+        # fleche en diagonale (vers le haut et la gauche)
+        points = [(cx - size, cy - size), (cx + size // 2, cy - size), (cx - size, cy + size // 2)]
     else:
         points = [(cx - size, cy + size), (cx + size, cy + size), (cx, cy - size)]
     pygame.draw.polygon(surface, color, points)
 
 
-_ARROW_DIR = {"right": (1, 0), "left": (-1, 0), "down": (0, 1), "up": (0, -1)}
+_ARROW_DIR = {"right": (1, 0), "left": (-1, 0), "down": (0, 1), "up": (0, -1),
+              "up_left": (-0.7, -0.7)}
 
 
 class Button:
