@@ -5,6 +5,7 @@ import base64
 import hashlib
 import logging
 import math
+import secrets
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -192,6 +193,7 @@ class GameHost:
                 "players": self.players,
                 "room_name": self.room_name,
                 "room_id": self.room_id,
+                "room_code": self.room_id,
             })
             await self._send(peer, {"type": "LEVEL", "level": self.level})
             audio_response = await asyncio.wait_for(
@@ -431,11 +433,12 @@ class GameRoomManager:
         self._server: asyncio.Server | None = None
         self._rooms: list[GameHost] = []
         self._rooms_lock = asyncio.Lock()
-        self._room_number = 0
-        self._new_room()
 
     def _new_room(self) -> GameHost:
-        self._room_number += 1
+        alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+        room_code = "".join(secrets.choice(alphabet) for _ in range(6))
+        while any(room.room_id == room_code for room in self._rooms):
+            room_code = "".join(secrets.choice(alphabet) for _ in range(6))
         room = GameHost(
             self.level,
             host=self.host,
@@ -444,7 +447,7 @@ class GameRoomManager:
             audio_path=self.audio_path,
             min_players=self.min_players,
             max_players=self.max_players,
-            room_id=f"room-{self._room_number}",
+            room_id=room_code,
         )
         self._rooms.append(room)
         return room
@@ -523,20 +526,27 @@ class GameRoomManager:
                 writer.close()
                 await writer.wait_closed()
                 return
-            if request.get("type") != "HELLO":
-                raise ValueError("Le premier message doit etre HELLO ou LIST_ROOMS.")
+            request_type = request.get("type")
+            if request_type not in {"HELLO", "CREATE_ROOM", "JOIN_ROOM"}:
+                raise ValueError(
+                    "Type de connexion inconnu. Mettez a jour le serveur BeatForge."
+                )
+            player_name = request.get("name")
+            if (
+                not isinstance(player_name, str)
+                or not player_name.strip()
+                or len(player_name) > 24
+            ):
+                raise ValueError("Pseudo invalide.")
             async with self._rooms_lock:
-                requested_room_id = request.get("room_id")
-                if requested_room_id is None:
-                    room = next(
-                        (
-                            candidate for candidate in self._rooms
-                            if not candidate._game_started
-                            and len(candidate._peers) < candidate.max_players
-                        ),
-                        None,
-                    )
-                else:
+                if request_type == "CREATE_ROOM":
+                    room = self._new_room()
+                    hello = {"type": "HELLO", "name": player_name}
+                elif request_type == "JOIN_ROOM":
+                    room_code = request.get("room_code")
+                    if not isinstance(room_code, str) or not room_code.strip():
+                        raise ValueError("Saisissez le code du salon.")
+                    requested_room_id = room_code.strip().upper()
                     room = next(
                         (
                             candidate for candidate in self._rooms
@@ -546,8 +556,31 @@ class GameRoomManager:
                         ),
                         None,
                     )
-                if room is None and requested_room_id is None:
-                    room = self._new_room()
+                    hello = {"type": "HELLO", "name": player_name}
+                else:
+                    requested_room_id = request.get("room_id")
+                    if requested_room_id is None:
+                        room = next(
+                            (
+                                candidate for candidate in self._rooms
+                                if not candidate._game_started
+                                and len(candidate._peers) < candidate.max_players
+                            ),
+                            None,
+                        )
+                    else:
+                        room = next(
+                            (
+                                candidate for candidate in self._rooms
+                                if candidate.room_id == requested_room_id
+                                and not candidate._game_started
+                                and len(candidate._peers) < candidate.max_players
+                            ),
+                            None,
+                        )
+                    if room is None and requested_room_id is None:
+                        room = self._new_room()
+                    hello = request
             if room is None:
                 await GameHost._send_raw(
                     writer,
@@ -559,7 +592,7 @@ class GameRoomManager:
                 writer.close()
                 await writer.wait_closed()
                 return
-            await room._handle_connection(reader, writer, request)
+            await room._handle_connection(reader, writer, hello)
         except (asyncio.IncompleteReadError, ConnectionError):
             writer.close()
             try:
@@ -589,6 +622,7 @@ class GameRoomManager:
         rooms = [
             {
                 "room_id": room.room_id,
+                "room_code": room.room_id,
                 "name": room.room_name,
                 "players": [player["name"] for player in room.players],
                 "player_count": len(room._peers),
@@ -601,6 +635,7 @@ class GameRoomManager:
             room = self._new_room()
             rooms.append({
                 "room_id": room.room_id,
+                "room_code": room.room_id,
                 "name": room.room_name,
                 "players": [],
                 "player_count": 0,

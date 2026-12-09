@@ -11,8 +11,7 @@ class MultiplayerClient:
 
     def __init__(self):
         self.session = None
-        self.rooms = []
-        self.room_index = 0
+        self.room_code = ""
         self.players = {}
         self.local_player_id = None
         self.results = []
@@ -21,7 +20,7 @@ class MultiplayerClient:
         self.error = ""
         self.last_score_sent = 0
 
-    def launch(self, host, name):
+    def launch(self, host, name, *, create_room, room_code=None):
         """Retourne True si la session a demarre, sinon renseigne self.error."""
         host = host.strip()
         name = name.strip()
@@ -31,14 +30,23 @@ class MultiplayerClient:
         if not name or len(name) > 24:
             self.error = "Le pseudo doit contenir 1 a 24 caracteres."
             return False
+        if not create_room and (
+            not isinstance(room_code, str)
+            or len(room_code.strip()) != 6
+            or not room_code.strip().isalnum()
+        ):
+            self.error = "Le code du salon doit contenir 6 lettres ou chiffres."
+            return False
         audio.stop()
         try:
             from config import TCP_PORT
 
             self.session = GameSession(host, name, TCP_PORT)
-            self.session.start()
-            self.rooms = []
-            self.room_index = 0
+            self.session.start(
+                create_room=create_room,
+                room_code=None if create_room else room_code,
+            )
+            self.room_code = ""
             self.error = ""
             return True
         except (ImportError, OSError, ValueError) as error:
@@ -53,6 +61,7 @@ class MultiplayerClient:
         self.active = False
         self.finish_sent = False
         self.local_player_id = None
+        self.room_code = ""
         self.results = []
         self.players = {}
         self.error = ""
@@ -76,13 +85,11 @@ class MultiplayerClient:
         kind = message["type"]
         state = manager.state
 
-        if kind == "ROOMS":
-            self.rooms = message["rooms"]
-            self.room_index = min(self.room_index, max(0, len(self.rooms) - 1))
-            manager.go("mp_rooms")
-
-        elif kind == "CONNECTED":
+        if kind == "CONNECTED":
             self.local_player_id = message["welcome"]["player_id"]
+            self.room_code = message["welcome"].get(
+                "room_code", message["welcome"].get("room_id", "")
+            )
             self.players = {p["player_id"]: p for p in message["players"]}
             state.current_level = adapt_level_for_main(
                 message["level"], message["audio_path"]

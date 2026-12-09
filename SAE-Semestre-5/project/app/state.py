@@ -21,6 +21,7 @@ class AppState:
         self.show_key_below_row = True
         self.mp_host = os.environ.get("GAME_SERVER_HOST", "10.1.136.50")
         self.mp_name = os.environ.get("PLAYER_NAME", "Joueur")
+        self.mp_room_code = ""
         self.current_level = None
         self._db = None
 

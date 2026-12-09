@@ -18,20 +18,21 @@ class GameSession:
         self.name = name
         self.port = port
         self.messages: queue.Queue[dict[str, Any]] = queue.Queue()
-        self._room_selection: queue.Queue[str | None] = queue.Queue()
         self._stop_requested = threading.Event()
+        self._create_room = False
+        self._room_code: str | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
         self._client: GameClient | None = None
         self._thread = threading.Thread(target=self._run, daemon=True)
 
-    def start(self) -> None:
+    def start(
+        self, *, create_room: bool = False, room_code: str | None = None
+    ) -> None:
+        if create_room == (room_code is not None):
+            raise ValueError("Choisissez soit la creation, soit un code de salon.")
+        self._create_room = create_room
+        self._room_code = room_code.strip().upper() if room_code else None
         self._thread.start()
-
-    def select_room(self, room_id: str) -> None:
-        self._room_selection.put(room_id)
-
-    def refresh_rooms(self) -> None:
-        self._room_selection.put("__refresh__")
 
     def send(self, operation: str, *args: Any) -> None:
         if self._loop is None or self._client is None:
@@ -52,9 +53,6 @@ class GameSession:
 
     def stop(self) -> None:
         self._stop_requested.set()
-        self._room_selection.put(None)
-        if self._loop is not None:
-            self._loop.call_soon_threadsafe(lambda: None)
         if self._thread.is_alive():
             self._thread.join(timeout=3)
 
@@ -65,27 +63,12 @@ class GameSession:
         self._loop = asyncio.get_running_loop()
         self._client = GameClient()
         try:
-            rooms = await GameClient.list_rooms(self.host, self.port)
-            self.messages.put({"type": "ROOMS", "rooms": rooms})
-            selected_room: str | None = None
-            while selected_room is None and not self._stop_requested.is_set():
-                selection = await asyncio.to_thread(self._room_selection.get)
-                if selection is None:
-                    return
-                if selection == "__refresh__":
-                    rooms = await GameClient.list_rooms(self.host, self.port)
-                    self.messages.put({"type": "ROOMS", "rooms": rooms})
-                    continue
-                selected_room = selection
-
-            if self._stop_requested.is_set():
-                return
-
             welcome = await self._client.connect(
                 self.host,
                 self.name,
                 port=self.port,
-                room_id=selected_room,
+                room_id=self._room_code,
+                create_room=self._create_room,
             )
             self.messages.put({
                 "type": "CONNECTED",
@@ -104,12 +87,30 @@ class GameSession:
                 self.messages.put(message)
         except (OSError, ConnectionError, ValueError, asyncio.TimeoutError) as error:
             if not self._stop_requested.is_set():
+                if isinstance(error, OSError):
+                    message = connection_error_message(
+                        error, self.host, self.port
+                    )
+                else:
+                    message = str(error)
                 self.messages.put({
                     "type": "NETWORK_ERROR",
-                    "message": str(error),
+                    "message": message,
                 })
         finally:
             await self._client.close()
+
+
+def connection_error_message(error: OSError, host: str, port: int) -> str:
+    if isinstance(error, ConnectionRefusedError) or getattr(
+        error, "winerror", None
+    ) in {10061, 1225}:
+        return (
+            f"Le serveur {host}:{port} refuse la connexion. "
+            f"Verifiez qu'il est demarre et que le port TCP {port} "
+            "est publie par Docker."
+        )
+    return f"Connexion impossible vers {host}:{port} : {error}"
 
 
 def adapt_level_for_main(

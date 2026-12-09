@@ -10,6 +10,7 @@ from network.host import GameHost, GameRoomManager
 from network.session import (
     GameSession,
     adapt_level_for_main,
+    connection_error_message,
     score_dodge_run,
 )
 
@@ -82,6 +83,22 @@ class MultiplayerTests(unittest.IsolatedAsyncioTestCase):
     def test_dodge_game_score_rewards_avoiding_notes(self):
         self.assertEqual(score_dodge_run(10, 2), (8000, 0.8))
         self.assertEqual(score_dodge_run(0, 0), (0, 1.0))
+
+    def test_connection_refusal_explains_server_and_docker_port_checks(self):
+        error = ConnectionRefusedError(1225, "connection refused")
+        error.winerror = 1225
+        message = connection_error_message(error, "10.1.136.50", 50000)
+        self.assertIn("10.1.136.50:50000", message)
+        self.assertIn("port TCP 50000", message)
+        self.assertIn("Docker", message)
+
+    def test_session_can_stop_after_connection_is_refused(self):
+        session = GameSession("127.0.0.1", "Alice", port=1)
+        session.start(create_room=True)
+        message = session.messages.get(timeout=3)
+        self.assertEqual(message["type"], "NETWORK_ERROR")
+        self.assertIn("127.0.0.1:1", message["message"])
+        session.stop()
 
     async def test_level_score_updates_and_final_ranking(self):
         host = GameHost(
@@ -220,7 +237,8 @@ class MultiplayerTests(unittest.IsolatedAsyncioTestCase):
 
             rooms = await GameClient.list_rooms("127.0.0.1", manager.port)
             self.assertEqual(len(rooms), 1)
-            self.assertEqual(rooms[0]["room_id"], "room-2")
+            room_code = rooms[0]["room_code"]
+            self.assertRegex(room_code, r"^[A-HJ-NP-Z2-9]{6}$")
 
             await clients[2].connect(
                 "127.0.0.1", "Cara", manager.port,
@@ -267,7 +285,7 @@ class MultiplayerTests(unittest.IsolatedAsyncioTestCase):
             await client.close()
             await manager.close()
 
-    async def test_game_session_bridges_room_selection_into_main_client(self):
+    async def test_game_session_creates_a_room_and_connects_directly(self):
         manager = GameRoomManager(
             self.level,
             host="127.0.0.1",
@@ -277,26 +295,63 @@ class MultiplayerTests(unittest.IsolatedAsyncioTestCase):
         await manager.start()
         session = GameSession("127.0.0.1", "Alice", manager.port)
         try:
-            session.start()
-            room_message = await asyncio.wait_for(
-                asyncio.to_thread(session.messages.get, True, 3),
-                timeout=4,
-            )
-            self.assertEqual(room_message["type"], "ROOMS")
-            session.select_room(room_message["rooms"][0]["room_id"])
-
+            session.start(create_room=True)
             connected_message = await asyncio.wait_for(
                 asyncio.to_thread(session.messages.get, True, 3),
                 timeout=4,
             )
             self.assertEqual(connected_message["type"], "CONNECTED")
             self.assertEqual(connected_message["level"], self.level)
+            self.assertRegex(
+                connected_message["welcome"]["room_code"],
+                r"^[A-HJ-NP-Z2-9]{6}$",
+            )
             self.assertEqual(
                 Path(connected_message["audio_path"]).read_bytes(),
                 self.audio_bytes,
             )
         finally:
             session.stop()
+            await manager.close()
+
+    async def test_players_can_join_created_room_using_its_code(self):
+        manager = GameRoomManager(
+            self.level,
+            host="127.0.0.1",
+            port=0,
+            audio_path=self.audio_path,
+        )
+        await manager.start()
+        creator = GameClient(self.root / "creator_songs")
+        guest = GameClient(self.root / "guest_songs")
+        invalid_guest = GameClient(self.root / "invalid_guest_songs")
+        try:
+            creator_welcome = await creator.connect(
+                "127.0.0.1", "Alice", manager.port, create_room=True
+            )
+            room_code = creator_welcome["room_code"]
+            guest_welcome = await guest.connect(
+                "127.0.0.1",
+                "Bob",
+                manager.port,
+                room_id=room_code.lower(),
+            )
+            self.assertEqual(guest_welcome["room_code"], room_code)
+            self.assertEqual(
+                [player["name"] for player in guest_welcome["players"]],
+                ["Alice", "Bob"],
+            )
+            with self.assertRaisesRegex(ConnectionError, "salon"):
+                await invalid_guest.connect(
+                    "127.0.0.1",
+                    "Eve",
+                    manager.port,
+                    room_id="000000",
+                )
+        finally:
+            await creator.close()
+            await guest.close()
+            await invalid_guest.close()
             await manager.close()
 
     async def test_rejects_players_over_configured_limit(self):

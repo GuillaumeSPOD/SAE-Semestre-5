@@ -34,6 +34,8 @@ class GameClient:
         player_name: str,
         port: int = TCP_PORT,
         room_id: str | None = None,
+        *,
+        create_room: bool = False,
     ) -> dict[str, Any]:
         if self.writer is not None:
             raise RuntimeError("Le client est deja connecte.")
@@ -41,11 +43,24 @@ class GameClient:
             raise ValueError("Pseudo invalide.")
         self.reader, self.writer = await asyncio.open_connection(host, port)
         try:
-            await self._send({
-                "type": "HELLO",
-                "name": player_name.strip(),
-                "room_id": room_id,
-            })
+            if create_room:
+                request = {
+                    "type": "CREATE_ROOM",
+                    "name": player_name.strip(),
+                }
+            elif room_id is not None:
+                request = {
+                    "type": "JOIN_ROOM",
+                    "name": player_name.strip(),
+                    "room_code": room_id.strip().upper(),
+                }
+            else:
+                request = {
+                    "type": "HELLO",
+                    "name": player_name.strip(),
+                    "room_id": None,
+                }
+            await self._send(request)
             welcome = await asyncio.wait_for(read_message(self.reader), timeout=10)
             if welcome["type"] == "ERROR":
                 raise ConnectionError(welcome.get("message", "Connexion refusee."))
