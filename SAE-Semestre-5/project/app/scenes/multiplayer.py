@@ -7,6 +7,8 @@ from app.ui import theme
 from app.ui.theme import WIDTH, HEIGHT
 from app.ui.widgets import Button
 
+ROOMS_VISIBLE = 7
+
 
 class MultiplayerSetupScene(Scene):
     pos = (0, 1)
@@ -28,7 +30,10 @@ class MultiplayerSetupScene(Scene):
         self.b_join = Button(
             "Rejoindre par code", 689, 505, width=310, color=theme.ACCENT
         )
-        self.b_back = Button("Retour", cx, 590, height=50)
+        self.b_browse = Button(
+            "Liste des salons", cx, 575, color=theme.ACCENT_BLUE
+        )
+        self.b_back = Button("Retour", cx, 645, height=48)
 
     def on_enter(self):
         self.field = 0
@@ -48,6 +53,12 @@ class MultiplayerSetupScene(Scene):
             state.mp_name,
             create_room=create_room,
             room_code=state.mp_room_code,
+        ):
+            self.manager.go("mp_connecting")
+
+    def browse_rooms(self):
+        if self.manager.mp.browse_rooms(
+            self.state.mp_host, self.state.mp_name
         ):
             self.manager.go("mp_connecting")
 
@@ -82,14 +93,16 @@ class MultiplayerSetupScene(Scene):
                 else:
                     state.mp_room_code = state.mp_room_code[:-1]
             elif event.key == pygame.K_UP:
-                self.action_index = (self.action_index - 1) % 3
+                self.action_index = (self.action_index - 1) % 4
             elif event.key == pygame.K_DOWN:
-                self.action_index = (self.action_index + 1) % 3
+                self.action_index = (self.action_index + 1) % 4
             elif event.key == pygame.K_RETURN:
                 if self.action_index == 0:
                     self.connect(create_room=True)
                 elif self.action_index == 1:
                     self.connect(create_room=False)
+                elif self.action_index == 2:
+                    self.browse_rooms()
                 else:
                     self.back()
         elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
@@ -99,7 +112,11 @@ class MultiplayerSetupScene(Scene):
             elif self.b_join.hit(event.pos):
                 self.action_index = 1
                 self.connect(create_room=False)
+            elif self.b_browse.hit(event.pos):
+                self.action_index = 2
+                self.browse_rooms()
             elif self.b_back.hit(event.pos):
+                self.action_index = 3
                 self.back()
             else:
                 for i, rect in enumerate(self.rects):
@@ -110,6 +127,7 @@ class MultiplayerSetupScene(Scene):
         self.time += dt
         self.b_create.update(dt, selected=self.action_index == 0)
         self.b_join.update(dt, selected=self.action_index == 1)
+        self.b_browse.update(dt, selected=self.action_index == 2)
         self.b_back.update(dt)
 
     def draw(self, surface):
@@ -136,13 +154,24 @@ class MultiplayerSetupScene(Scene):
                 text += "|"
             theme.draw_text(surface, text, 24, anchor="midleft",
                             pos=(rect.x + 16, rect.centery))
+        if self.manager.mp.selected_room is not None:
+            room = self.manager.mp.selected_room
+            owner = (room.get("players") or [room.get("name", "Salon")])[0]
+            theme.draw_text(
+                surface,
+                f"Salon choisi : {owner}. Le code reste necessaire pour le rejoindre.",
+                16,
+                theme.TEXT_DIM,
+                pos=(WIDTH // 2, 475),
+            )
         self.b_create.draw(surface)
         self.b_join.draw(surface)
+        self.b_browse.draw(surface)
         self.b_back.draw(surface)
         error = self.manager.mp.error
         if error:
             theme.draw_text(
-                surface, error, 18, theme.INVALID, pos=(WIDTH // 2, 690)
+                surface, error, 16, theme.INVALID, pos=(WIDTH // 2, 706)
             )
 
 
@@ -171,6 +200,138 @@ class MultiplayerConnectingScene(Scene):
             x = WIDTH // 2 + math.cos(angle) * 40
             y = HEIGHT // 2 - 110 + math.sin(angle) * 40
             pygame.draw.circle(surface, theme.ACCENT, (int(x), int(y)), 4 + (i % 3))
+
+
+class MultiplayerRoomsScene(Scene):
+    pos = (0, 3)
+
+    def __init__(self, manager):
+        super().__init__(manager)
+        self.glow = {}
+        self.scroll_offset = 0
+
+    @staticmethod
+    def room_rect(visible_index):
+        return pygame.Rect(150, 210 + visible_index * 64, 700, 54)
+
+    def keep_selection_visible(self):
+        mp = self.manager.mp
+        if mp.room_index < self.scroll_offset:
+            self.scroll_offset = mp.room_index
+        elif mp.room_index >= self.scroll_offset + ROOMS_VISIBLE:
+            self.scroll_offset = mp.room_index - ROOMS_VISIBLE + 1
+
+    def choose_room(self, index):
+        mp = self.manager.mp
+        if not mp.rooms:
+            return
+        mp.room_index = index
+        mp.selected_room = mp.rooms[index]
+        setup = self.manager.scenes["mp_setup"]
+        self.manager.go("mp_setup", "fade")
+        setup.field = 2
+
+    def handle_event(self, event):
+        mp = self.manager.mp
+        if event.type == pygame.KEYDOWN:
+            if event.key == pygame.K_ESCAPE:
+                self.manager.go("mp_setup", "fade")
+            elif event.key == pygame.K_UP and mp.rooms:
+                mp.room_index = (mp.room_index - 1) % len(mp.rooms)
+                self.keep_selection_visible()
+            elif event.key == pygame.K_DOWN and mp.rooms:
+                mp.room_index = (mp.room_index + 1) % len(mp.rooms)
+                self.keep_selection_visible()
+            elif event.key == pygame.K_RETURN:
+                self.choose_room(mp.room_index)
+            elif event.key == pygame.K_r:
+                if mp.refresh_rooms():
+                    self.manager.go("mp_connecting", "fade")
+        elif event.type == pygame.MOUSEWHEEL and mp.rooms:
+            direction = -1 if event.y > 0 else 1
+            mp.room_index = (mp.room_index + direction) % len(mp.rooms)
+            self.keep_selection_visible()
+        elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+            visible_count = min(ROOMS_VISIBLE, len(mp.rooms) - self.scroll_offset)
+            for visible_index in range(visible_count):
+                index = self.scroll_offset + visible_index
+                if self.room_rect(visible_index).collidepoint(event.pos):
+                    self.choose_room(index)
+                    break
+
+    def update(self, dt):
+        mouse = pygame.mouse.get_pos()
+        mp = self.manager.mp
+        self.keep_selection_visible()
+        visible_count = min(ROOMS_VISIBLE, len(mp.rooms) - self.scroll_offset)
+        for visible_index in range(visible_count):
+            index = self.scroll_offset + visible_index
+            hovered = self.room_rect(visible_index).collidepoint(mouse)
+            selected = index == mp.room_index
+            target = 1.0 if hovered or selected else 0.0
+            value = self.glow.get(index, 0.0)
+            self.glow[index] = value + (target - value) * min(1.0, dt * 12.0)
+
+    def draw(self, surface):
+        mp = self.manager.mp
+        theme.draw_title(surface, "SALONS DISPONIBLES", 75, size=52)
+        theme.draw_text(
+            surface,
+            "Selectionnez un salon, puis saisissez son code obtenu du createur.",
+            18,
+            theme.TEXT_DIM,
+            pos=(WIDTH // 2, 145),
+        )
+        theme.draw_text(
+            surface,
+            "Haut/Bas : choisir | Entree : saisir le code | R : actualiser | Echap : retour",
+            16,
+            theme.TEXT_DIM,
+            pos=(WIDTH // 2, 178),
+        )
+        if not mp.rooms:
+            theme.draw_text(
+                surface,
+                "Aucun salon disponible pour le moment.",
+                24,
+                theme.WARNING,
+                pos=(WIDTH // 2, 300),
+            )
+        self.keep_selection_visible()
+        visible_count = min(ROOMS_VISIBLE, len(mp.rooms) - self.scroll_offset)
+        for visible_index in range(visible_count):
+            index = self.scroll_offset + visible_index
+            room = mp.rooms[index]
+            rect = self.room_rect(visible_index)
+            theme.draw_panel(
+                surface,
+                rect,
+                theme.ACCENT,
+                self.glow.get(index, 0.0),
+            )
+            players = room.get("players", [])
+            owner = players[0] if players else room.get("name", "Salon")
+            line = (
+                f"Salon de {owner} | {room['player_count']}/"
+                f"{room['max_players']} joueurs"
+            )
+            if players:
+                line += " | " + ", ".join(players)
+            theme.draw_text(
+                surface,
+                line,
+                19,
+                anchor="midleft",
+                pos=(rect.x + 16, rect.centery),
+            )
+        if mp.error:
+            theme.draw_text(
+                surface,
+                mp.error,
+                17,
+                theme.INVALID,
+                pos=(WIDTH // 2, HEIGHT - 45),
+            )
 
 
 class MultiplayerLobbyScene(Scene):

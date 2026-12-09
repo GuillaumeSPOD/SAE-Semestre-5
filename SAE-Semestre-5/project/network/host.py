@@ -621,8 +621,6 @@ class GameRoomManager:
     def _list_joinable_rooms(self) -> list[dict[str, Any]]:
         rooms = [
             {
-                "room_id": room.room_id,
-                "room_code": room.room_id,
                 "name": room.room_name,
                 "players": [player["name"] for player in room.players],
                 "player_count": len(room._peers),
@@ -631,16 +629,6 @@ class GameRoomManager:
             for room in self._rooms
             if not room._game_started and len(room._peers) < room.max_players
         ]
-        if not rooms:
-            room = self._new_room()
-            rooms.append({
-                "room_id": room.room_id,
-                "room_code": room.room_id,
-                "name": room.room_name,
-                "players": [],
-                "player_count": 0,
-                "max_players": room.max_players,
-            })
         return rooms
 
 

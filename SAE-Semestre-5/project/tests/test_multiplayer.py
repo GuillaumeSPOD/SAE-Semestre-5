@@ -236,17 +236,19 @@ class MultiplayerTests(unittest.IsolatedAsyncioTestCase):
             await next_event(clients[1], "START")
 
             rooms = await GameClient.list_rooms("127.0.0.1", manager.port)
-            self.assertEqual(len(rooms), 1)
-            room_code = rooms[0]["room_code"]
-            self.assertRegex(room_code, r"^[A-HJ-NP-Z2-9]{6}$")
+            self.assertEqual(rooms, [])
 
-            await clients[2].connect(
-                "127.0.0.1", "Cara", manager.port,
-                room_id=rooms[0]["room_id"],
+            new_room = await clients[2].connect(
+                "127.0.0.1",
+                "Cara",
+                manager.port,
+                create_room=True,
             )
             await clients[3].connect(
-                "127.0.0.1", "Dan", manager.port,
-                room_id=rooms[0]["room_id"],
+                "127.0.0.1",
+                "Dan",
+                manager.port,
+                room_id=new_room["room_code"],
             )
             await clients[2].ready()
             await clients[3].ready()
@@ -271,18 +273,73 @@ class MultiplayerTests(unittest.IsolatedAsyncioTestCase):
         await manager.start()
         client = GameClient(self.root / "listed_player")
         try:
-            rooms = await GameClient.list_rooms("127.0.0.1", manager.port)
-            await client.connect(
-                "127.0.0.1", "Bob", manager.port,
-                room_id=rooms[0]["room_id"],
+            welcome = await client.connect(
+                "127.0.0.1", "Bob", manager.port, create_room=True
             )
             updated_rooms = await GameClient.list_rooms(
                 "127.0.0.1", manager.port
             )
             self.assertEqual(updated_rooms[0]["players"], ["Bob"])
             self.assertEqual(updated_rooms[0]["player_count"], 1)
+            self.assertNotIn("room_code", updated_rooms[0])
+            self.assertNotIn("room_id", updated_rooms[0])
+            guest = GameClient(self.root / "listed_guest")
+            await guest.connect(
+                "127.0.0.1",
+                "Alice",
+                manager.port,
+                room_id=welcome["room_code"],
+            )
+            await guest.close()
         finally:
             await client.close()
+            await manager.close()
+
+    async def test_room_list_is_empty_until_a_player_creates_a_room(self):
+        manager = GameRoomManager(
+            self.level,
+            host="127.0.0.1",
+            port=0,
+            audio_path=self.audio_path,
+        )
+        await manager.start()
+        try:
+            self.assertEqual(
+                await GameClient.list_rooms("127.0.0.1", manager.port),
+                [],
+            )
+        finally:
+            await manager.close()
+
+    async def test_game_session_lists_rooms_without_exposing_join_codes(self):
+        manager = GameRoomManager(
+            self.level,
+            host="127.0.0.1",
+            port=0,
+            audio_path=self.audio_path,
+        )
+        await manager.start()
+        creator = GameClient(self.root / "browser_creator")
+        session = GameSession("127.0.0.1", "Viewer", manager.port)
+        try:
+            await creator.connect(
+                "127.0.0.1",
+                "Alice",
+                manager.port,
+                create_room=True,
+            )
+            session.start(list_rooms=True)
+            message = await asyncio.wait_for(
+                asyncio.to_thread(session.messages.get, True, 3),
+                timeout=4,
+            )
+            self.assertEqual(message["type"], "ROOMS")
+            self.assertEqual(message["rooms"][0]["players"], ["Alice"])
+            self.assertNotIn("room_code", message["rooms"][0])
+            self.assertNotIn("room_id", message["rooms"][0])
+        finally:
+            session.stop()
+            await creator.close()
             await manager.close()
 
     async def test_game_session_creates_a_room_and_connects_directly(self):

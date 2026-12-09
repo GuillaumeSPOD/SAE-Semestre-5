@@ -12,6 +12,11 @@ class MultiplayerClient:
     def __init__(self):
         self.session = None
         self.room_code = ""
+        self.rooms = []
+        self.room_index = 0
+        self.selected_room = None
+        self.host = ""
+        self.player_name = ""
         self.players = {}
         self.local_player_id = None
         self.results = []
@@ -41,18 +46,52 @@ class MultiplayerClient:
         try:
             from config import TCP_PORT
 
+            self.host = host
+            self.player_name = name
             self.session = GameSession(host, name, TCP_PORT)
             self.session.start(
                 create_room=create_room,
                 room_code=None if create_room else room_code,
             )
             self.room_code = ""
+            self.selected_room = None
             self.error = ""
             return True
         except (ImportError, OSError, ValueError) as error:
             self.session = None
             self.error = f"Impossible de lancer le multijoueur : {error}"
             return False
+
+    def browse_rooms(self, host, name):
+        host = host.strip()
+        name = name.strip()
+        if not host:
+            self.error = "Saisissez l'adresse du serveur."
+            return False
+        if not name or len(name) > 24:
+            self.error = "Le pseudo doit contenir 1 a 24 caracteres."
+            return False
+        try:
+            from config import TCP_PORT
+
+            if self.session is not None:
+                self.session.stop()
+            self.host = host
+            self.player_name = name
+            self.rooms = []
+            self.room_index = 0
+            self.selected_room = None
+            self.session = GameSession(host, name, TCP_PORT)
+            self.session.start(list_rooms=True)
+            self.error = ""
+            return True
+        except (ImportError, OSError, ValueError) as error:
+            self.session = None
+            self.error = f"Impossible de lire les salons : {error}"
+            return False
+
+    def refresh_rooms(self):
+        return self.browse_rooms(self.host, self.player_name)
 
     def reset(self):
         if self.session is not None:
@@ -62,6 +101,9 @@ class MultiplayerClient:
         self.finish_sent = False
         self.local_player_id = None
         self.room_code = ""
+        self.rooms = []
+        self.room_index = 0
+        self.selected_room = None
         self.results = []
         self.players = {}
         self.error = ""
@@ -98,6 +140,14 @@ class MultiplayerClient:
                 state.current_level["audio_path"]
             )
             manager.go("mp_lobby")
+
+        elif kind == "ROOMS":
+            self.rooms = message["rooms"]
+            self.room_index = min(
+                self.room_index,
+                max(0, len(self.rooms) - 1),
+            )
+            manager.go("mp_rooms")
 
         elif kind == "PLAYERS":
             self.players = {p["player_id"]: p for p in message["players"]}

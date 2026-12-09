@@ -21,17 +21,29 @@ class GameSession:
         self._stop_requested = threading.Event()
         self._create_room = False
         self._room_code: str | None = None
+        self._list_rooms_only = False
         self._loop: asyncio.AbstractEventLoop | None = None
         self._client: GameClient | None = None
         self._thread = threading.Thread(target=self._run, daemon=True)
 
     def start(
-        self, *, create_room: bool = False, room_code: str | None = None
+        self,
+        *,
+        create_room: bool = False,
+        room_code: str | None = None,
+        list_rooms: bool = False,
     ) -> None:
-        if create_room == (room_code is not None):
-            raise ValueError("Choisissez soit la creation, soit un code de salon.")
+        selected_modes = sum(
+            (create_room, room_code is not None, list_rooms)
+        )
+        if selected_modes != 1:
+            raise ValueError(
+                "Choisissez une seule action : creer, lister ou rejoindre "
+                "par code."
+            )
         self._create_room = create_room
         self._room_code = room_code.strip().upper() if room_code else None
+        self._list_rooms_only = list_rooms
         self._thread.start()
 
     def send(self, operation: str, *args: Any) -> None:
@@ -63,6 +75,10 @@ class GameSession:
         self._loop = asyncio.get_running_loop()
         self._client = GameClient()
         try:
+            if self._list_rooms_only:
+                rooms = await GameClient.list_rooms(self.host, self.port)
+                self.messages.put({"type": "ROOMS", "rooms": rooms})
+                return
             welcome = await self._client.connect(
                 self.host,
                 self.name,
