@@ -5,6 +5,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from app.multiplayer import MultiplayerClient
 from network.client import GameClient
 from network.host import GameHost, GameRoomManager
 from network.session import (
@@ -91,6 +92,26 @@ class MultiplayerTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("10.1.136.50:50000", message)
         self.assertIn("port TCP 50000", message)
         self.assertIn("Docker", message)
+
+    def test_server_address_can_be_omitted_or_a_hostname(self):
+        with patch("app.multiplayer.os.environ", {"GAME_SERVER_HOST": ""}):
+            self.assertEqual(
+                MultiplayerClient._resolve_host(""),
+                "10.1.136.50",
+            )
+            self.assertEqual(
+                MultiplayerClient._resolve_host("beatforge.example.org"),
+                "beatforge.example.org",
+            )
+
+    def test_server_address_uses_configured_default_when_field_is_empty(self):
+        with patch("app.multiplayer.os.environ", {
+            "GAME_SERVER_HOST": "beatforge.example.org"
+        }):
+            self.assertEqual(
+                MultiplayerClient._resolve_host(""),
+                "beatforge.example.org",
+            )
 
     def test_session_can_stop_after_connection_is_refused(self):
         session = GameSession("127.0.0.1", "Alice", port=1)

@@ -1,3 +1,4 @@
+import os
 import queue
 
 import pygame
@@ -30,13 +31,15 @@ class MultiplayerClient:
         self.error = ""
         self.last_score_sent = 0
 
+    @staticmethod
+    def _resolve_host(host):
+        configured_host = os.environ.get("GAME_SERVER_HOST", "").strip()
+        return host.strip() or configured_host or "10.1.136.50"
+
     def launch(self, host, name, *, create_room, room_code=None, song_id=None):
         """Retourne True si la session a demarre, sinon renseigne self.error."""
-        host = host.strip()
+        host = self._resolve_host(host)
         name = name.strip()
-        if not host:
-            self.error = "Saisissez l'adresse du serveur."
-            return False
         if not name or len(name) > 24:
             self.error = "Le pseudo doit contenir 1 a 24 caracteres."
             return False
@@ -70,11 +73,8 @@ class MultiplayerClient:
             return False
 
     def browse_rooms(self, host, name):
-        host = host.strip()
+        host = self._resolve_host(host)
         name = name.strip()
-        if not host:
-            self.error = "Saisissez l'adresse du serveur."
-            return False
         if not name or len(name) > 24:
             self.error = "Le pseudo doit contenir 1 a 24 caracteres."
             return False
@@ -103,11 +103,8 @@ class MultiplayerClient:
             return False
 
     def browse_music(self, host, name):
-        host = host.strip()
+        host = self._resolve_host(host)
         name = name.strip()
-        if not host:
-            self.error = "Saisissez l'adresse du serveur."
-            return False
         if not name or len(name) > 24:
             self.error = "Le pseudo doit contenir 1 a 24 caracteres."
             return False

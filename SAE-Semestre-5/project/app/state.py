@@ -19,7 +19,7 @@ class AppState:
         self.reset_key = "r"
         self.hold_to_reset = True
         self.show_key_below_row = True
-        self.mp_host = os.environ.get("GAME_SERVER_HOST", "10.1.136.50")
+        self.mp_host = os.environ.get("GAME_SERVER_HOST", "")
         self.mp_name = os.environ.get("PLAYER_NAME", "Joueur")
         self.mp_room_code = ""
         self.current_level = None

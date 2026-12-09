@@ -151,15 +151,27 @@ class MultiplayerSetupScene(Scene):
             self.state.mp_name,
             self.state.mp_room_code,
         )
-        labels = ("Adresse du serveur", "Pseudo", "Code du salon (pour rejoindre)")
+        labels = (
+            "Serveur (facultatif : nom d'hote ou IP)",
+            "Pseudo",
+            "Code du salon (pour rejoindre)",
+        )
         for i, rect in enumerate(self.rects):
             theme.draw_text(surface, labels[i], 18, theme.TEXT_DIM,
                             anchor="bottomleft", pos=(rect.x, rect.y - 8))
             theme.draw_panel(surface, rect, theme.ACCENT, 1.0 if self.field == i else 0.0)
             text = values[i]
+            is_server_placeholder = i == 0 and not text and self.field != i
+            if is_server_placeholder:
+                text = "Serveur par defaut"
             if self.field == i and int(self.time * 2) % 2 == 0:
                 text += "|"
             theme.draw_text(surface, text, 24, anchor="midleft",
+                            color=(
+                                theme.TEXT_DIM
+                                if is_server_placeholder
+                                else theme.TEXT
+                            ),
                             pos=(rect.x + 16, rect.centery))
         if self.manager.mp.selected_room is not None:
             room = self.manager.mp.selected_room
