@@ -422,6 +422,8 @@ class GameRoomManager:
         audio_path: str | Path,
         min_players: int = 2,
         max_players: int = 8,
+        available_games: dict[int, tuple[dict[str, Any], str | Path]] | None = None,
+        music_catalog: list[dict[str, Any]] | None = None,
     ) -> None:
         self.level = level
         self.host = host
@@ -430,21 +432,46 @@ class GameRoomManager:
         self.audio_path = Path(audio_path)
         self.min_players = min_players
         self.max_players = max_players
+        self.available_games = available_games or {}
+        self.music_catalog = (
+            list(music_catalog)
+            if music_catalog is not None
+            else [
+                {
+                    "song_id": song_id,
+                    "title": game_level["title"],
+                    "difficulty": game_level["difficulty"],
+                }
+                for song_id, (game_level, _) in self.available_games.items()
+            ]
+        )
+        if not self.music_catalog and not self.available_games:
+            self.music_catalog = [{
+                "song_id": None,
+                "title": level["title"],
+                "difficulty": level["difficulty"],
+            }]
         self._server: asyncio.Server | None = None
         self._rooms: list[GameHost] = []
         self._rooms_lock = asyncio.Lock()
 
-    def _new_room(self) -> GameHost:
+    def _new_room(self, song_id: int | None = None) -> GameHost:
         alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
         room_code = "".join(secrets.choice(alphabet) for _ in range(6))
         while any(room.room_id == room_code for room in self._rooms):
             room_code = "".join(secrets.choice(alphabet) for _ in range(6))
+        level, audio_path = self.level, self.audio_path
+        if song_id is not None:
+            selected_game = self.available_games.get(song_id)
+            if selected_game is None:
+                raise ValueError("Cette musique n'est plus disponible sur le serveur.")
+            level, audio_path = selected_game
         room = GameHost(
-            self.level,
+            level,
             host=self.host,
             port=self.port,
             room_name=self.room_name,
-            audio_path=self.audio_path,
+            audio_path=audio_path,
             min_players=self.min_players,
             max_players=self.max_players,
             room_id=room_code,
@@ -526,6 +553,13 @@ class GameRoomManager:
                 writer.close()
                 await writer.wait_closed()
                 return
+            if request.get("type") == "LIST_MUSIC":
+                await GameHost._send_raw(
+                    writer, {"type": "MUSIC", "songs": self.music_catalog}
+                )
+                writer.close()
+                await writer.wait_closed()
+                return
             request_type = request.get("type")
             if request_type not in {"HELLO", "CREATE_ROOM", "JOIN_ROOM"}:
                 raise ValueError(
@@ -540,7 +574,12 @@ class GameRoomManager:
                 raise ValueError("Pseudo invalide.")
             async with self._rooms_lock:
                 if request_type == "CREATE_ROOM":
-                    room = self._new_room()
+                    song_id = request.get("song_id")
+                    if song_id is not None and (
+                        isinstance(song_id, bool) or not isinstance(song_id, int)
+                    ):
+                        raise ValueError("Identifiant de musique invalide.")
+                    room = self._new_room(song_id)
                     hello = {"type": "HELLO", "name": player_name}
                 elif request_type == "JOIN_ROOM":
                     room_code = request.get("room_code")

@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 
 from data import db, repo
-from server import load_game_from_library
+from server import load_available_games, load_game_from_library
 
 
 class ServerLibraryTests(unittest.TestCase):
@@ -64,6 +64,30 @@ class ServerLibraryTests(unittest.TestCase):
 
         self.assertEqual(level["difficulty"], 20)
         self.assertEqual(audio_path, self.audio_path)
+
+    def test_lists_available_games_and_their_song_titles(self):
+        games, catalog = load_available_games(
+            self.connection,
+            self.songs_directory,
+        )
+
+        self.assertIn(self.song_id, games)
+        self.assertEqual(catalog, [{
+            "song_id": self.song_id,
+            "title": "Test track",
+            "difficulty": 20,
+        }])
+
+    def test_catalog_filters_songs_without_the_requested_difficulty(self):
+        games, catalog = load_available_games(
+            self.connection,
+            self.songs_directory,
+            difficulty=40,
+        )
+
+        self.assertIn(self.song_id, games)
+        self.assertEqual(catalog[0]["difficulty"], 40)
+        self.assertEqual(games[self.song_id][0]["difficulty"], 40)
 
     def test_prefers_current_generator_when_same_difficulty_is_available(self):
         repo.add_level(

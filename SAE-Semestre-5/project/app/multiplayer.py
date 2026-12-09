@@ -15,6 +15,11 @@ class MultiplayerClient:
         self.rooms = []
         self.room_index = 0
         self.selected_room = None
+        self.rooms_loading = False
+        self.music_catalog = []
+        self.music_index = 0
+        self.music_loading = False
+        self._browse_mode = None
         self.host = ""
         self.player_name = ""
         self.players = {}
@@ -25,7 +30,7 @@ class MultiplayerClient:
         self.error = ""
         self.last_score_sent = 0
 
-    def launch(self, host, name, *, create_room, room_code=None):
+    def launch(self, host, name, *, create_room, room_code=None, song_id=None):
         """Retourne True si la session a demarre, sinon renseigne self.error."""
         host = host.strip()
         name = name.strip()
@@ -52,9 +57,11 @@ class MultiplayerClient:
             self.session.start(
                 create_room=create_room,
                 room_code=None if create_room else room_code,
+                song_id=song_id,
             )
             self.room_code = ""
             self.selected_room = None
+            self._browse_mode = None
             self.error = ""
             return True
         except (ImportError, OSError, ValueError) as error:
@@ -81,13 +88,50 @@ class MultiplayerClient:
             self.rooms = []
             self.room_index = 0
             self.selected_room = None
+            self.rooms_loading = True
+            self.music_loading = False
+            self._browse_mode = "rooms"
             self.session = GameSession(host, name, TCP_PORT)
             self.session.start(list_rooms=True)
             self.error = ""
             return True
         except (ImportError, OSError, ValueError) as error:
             self.session = None
+            self.rooms_loading = False
+            self._browse_mode = None
             self.error = f"Impossible de lire les salons : {error}"
+            return False
+
+    def browse_music(self, host, name):
+        host = host.strip()
+        name = name.strip()
+        if not host:
+            self.error = "Saisissez l'adresse du serveur."
+            return False
+        if not name or len(name) > 24:
+            self.error = "Le pseudo doit contenir 1 a 24 caracteres."
+            return False
+        try:
+            from config import TCP_PORT
+
+            if self.session is not None:
+                self.session.stop()
+            self.host = host
+            self.player_name = name
+            self.music_catalog = []
+            self.music_index = 0
+            self.music_loading = True
+            self.rooms_loading = False
+            self._browse_mode = "music"
+            self.session = GameSession(host, name, TCP_PORT)
+            self.session.start(list_music=True)
+            self.error = ""
+            return True
+        except (ImportError, OSError, ValueError) as error:
+            self.session = None
+            self.music_loading = False
+            self._browse_mode = None
+            self.error = f"Impossible de lire les musiques : {error}"
             return False
 
     def refresh_rooms(self):
@@ -104,6 +148,11 @@ class MultiplayerClient:
         self.rooms = []
         self.room_index = 0
         self.selected_room = None
+        self.rooms_loading = False
+        self.music_catalog = []
+        self.music_index = 0
+        self.music_loading = False
+        self._browse_mode = None
         self.results = []
         self.players = {}
         self.error = ""
@@ -143,11 +192,20 @@ class MultiplayerClient:
 
         elif kind == "ROOMS":
             self.rooms = message["rooms"]
+            self.rooms_loading = False
+            self._browse_mode = None
             self.room_index = min(
                 self.room_index,
                 max(0, len(self.rooms) - 1),
             )
             manager.go("mp_rooms")
+
+        elif kind == "MUSIC":
+            self.music_catalog = message["songs"]
+            self.music_loading = False
+            self._browse_mode = None
+            self.music_index = 0
+            manager.go("mp_music")
 
         elif kind == "PLAYERS":
             self.players = {p["player_id"]: p for p in message["players"]}
@@ -189,6 +247,24 @@ class MultiplayerClient:
 
         elif kind in {"NETWORK_ERROR", "DISCONNECTED"}:
             text = message.get("message", "Connexion perdue.")
+            if self._browse_mode == "rooms":
+                if self.session is not None:
+                    self.session.stop()
+                    self.session = None
+                self.rooms_loading = False
+                self._browse_mode = None
+                self.error = text
+                manager.go("mp_rooms")
+                return
+            if self._browse_mode == "music":
+                if self.session is not None:
+                    self.session.stop()
+                    self.session = None
+                self.music_loading = False
+                self._browse_mode = None
+                self.error = text
+                manager.go("mp_music")
+                return
             audio.stop()
             self.reset()
             self.error = text

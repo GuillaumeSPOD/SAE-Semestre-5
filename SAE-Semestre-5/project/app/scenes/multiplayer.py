@@ -56,11 +56,18 @@ class MultiplayerSetupScene(Scene):
         ):
             self.manager.go("mp_connecting")
 
+    def choose_music(self):
+        if self.manager.mp.browse_music(
+            self.state.mp_host, self.state.mp_name
+        ):
+            self.manager.go("mp_connecting")
+
     def browse_rooms(self):
         if self.manager.mp.browse_rooms(
             self.state.mp_host, self.state.mp_name
         ):
-            self.manager.go("mp_connecting")
+            self.manager.scenes["mp_rooms"].scroll_offset = 0
+            self.manager.go("mp_rooms")
 
     def back(self):
         self.manager.mp.error = ""
@@ -98,7 +105,7 @@ class MultiplayerSetupScene(Scene):
                 self.action_index = (self.action_index + 1) % 4
             elif event.key == pygame.K_RETURN:
                 if self.action_index == 0:
-                    self.connect(create_room=True)
+                    self.choose_music()
                 elif self.action_index == 1:
                     self.connect(create_room=False)
                 elif self.action_index == 2:
@@ -108,7 +115,7 @@ class MultiplayerSetupScene(Scene):
         elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
             if self.b_create.hit(event.pos):
                 self.action_index = 0
-                self.connect(create_room=True)
+                self.choose_music()
             elif self.b_join.hit(event.pos):
                 self.action_index = 1
                 self.connect(create_room=False)
@@ -202,6 +209,131 @@ class MultiplayerConnectingScene(Scene):
             pygame.draw.circle(surface, theme.ACCENT, (int(x), int(y)), 4 + (i % 3))
 
 
+class MultiplayerMusicScene(Scene):
+    pos = (1, 3)
+
+    def __init__(self, manager):
+        super().__init__(manager)
+        self.scroll_offset = 0
+
+    @staticmethod
+    def song_rect(visible_index):
+        return pygame.Rect(150, 210 + visible_index * 64, 700, 54)
+
+    def keep_selection_visible(self):
+        mp = self.manager.mp
+        if mp.music_index < self.scroll_offset:
+            self.scroll_offset = mp.music_index
+        elif mp.music_index >= self.scroll_offset + ROOMS_VISIBLE:
+            self.scroll_offset = mp.music_index - ROOMS_VISIBLE + 1
+
+    def create_selected_room(self):
+        mp = self.manager.mp
+        if not mp.music_catalog:
+            return
+        song = mp.music_catalog[mp.music_index]
+        if mp.launch(
+            self.state.mp_host,
+            self.state.mp_name,
+            create_room=True,
+            song_id=song.get("song_id"),
+        ):
+            self.manager.go("mp_connecting", "fade")
+
+    def handle_event(self, event):
+        mp = self.manager.mp
+        if event.type == pygame.KEYDOWN:
+            if event.key == pygame.K_ESCAPE:
+                self.manager.go("mp_setup", "fade")
+            elif event.key == pygame.K_UP and mp.music_catalog:
+                mp.music_index = (mp.music_index - 1) % len(mp.music_catalog)
+                self.keep_selection_visible()
+            elif event.key == pygame.K_DOWN and mp.music_catalog:
+                mp.music_index = (mp.music_index + 1) % len(mp.music_catalog)
+                self.keep_selection_visible()
+            elif event.key == pygame.K_RETURN:
+                self.create_selected_room()
+            elif event.key == pygame.K_r:
+                if mp.browse_music(self.state.mp_host, self.state.mp_name):
+                    self.manager.go("mp_connecting", "fade")
+        elif event.type == pygame.MOUSEWHEEL and mp.music_catalog:
+            direction = -1 if event.y > 0 else 1
+            mp.music_index = (mp.music_index + direction) % len(mp.music_catalog)
+            self.keep_selection_visible()
+        elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+            visible_count = min(
+                ROOMS_VISIBLE, len(mp.music_catalog) - self.scroll_offset
+            )
+            for visible_index in range(visible_count):
+                index = self.scroll_offset + visible_index
+                if self.song_rect(visible_index).collidepoint(event.pos):
+                    mp.music_index = index
+                    self.create_selected_room()
+                    break
+
+    def draw(self, surface):
+        mp = self.manager.mp
+        theme.draw_title(surface, "CHOISIR UNE MUSIQUE", 75, size=52)
+        theme.draw_text(
+            surface,
+            "La musique choisie sera envoyee a tous les joueurs du salon.",
+            18,
+            theme.TEXT_DIM,
+            pos=(WIDTH // 2, 145),
+        )
+        theme.draw_text(
+            surface,
+            "Haut/Bas : choisir | Entree : creer le salon | R : actualiser | Echap : retour",
+            16,
+            theme.TEXT_DIM,
+            pos=(WIDTH // 2, 178),
+        )
+        if mp.music_loading:
+            theme.draw_text(
+                surface,
+                "Chargement des musiques disponibles...",
+                24,
+                theme.TEXT_DIM,
+                pos=(WIDTH // 2, 310),
+            )
+        elif not mp.music_catalog and not mp.error:
+            theme.draw_text(
+                surface,
+                "Aucune musique disponible sur le serveur.",
+                24,
+                theme.WARNING,
+                pos=(WIDTH // 2, 310),
+            )
+        self.keep_selection_visible()
+        visible_count = min(
+            ROOMS_VISIBLE, len(mp.music_catalog) - self.scroll_offset
+        )
+        for visible_index in range(visible_count):
+            index = self.scroll_offset + visible_index
+            song = mp.music_catalog[index]
+            rect = self.song_rect(visible_index)
+            selected = index == mp.music_index
+            hovered = rect.collidepoint(pygame.mouse.get_pos())
+            theme.draw_panel(
+                surface,
+                rect,
+                theme.ACCENT,
+                1.0 if selected or hovered else 0.0,
+            )
+            theme.draw_text(
+                surface,
+                f"{song['title']} | difficulte {song['difficulty']}",
+                20,
+                anchor="midleft",
+                pos=(rect.x + 16, rect.centery),
+            )
+        if mp.error:
+            theme.draw_text(
+                surface, mp.error, 17, theme.INVALID,
+                pos=(WIDTH // 2, HEIGHT - 45),
+            )
+
+
 class MultiplayerRoomsScene(Scene):
     pos = (0, 3)
 
@@ -245,8 +377,7 @@ class MultiplayerRoomsScene(Scene):
             elif event.key == pygame.K_RETURN:
                 self.choose_room(mp.room_index)
             elif event.key == pygame.K_r:
-                if mp.refresh_rooms():
-                    self.manager.go("mp_connecting", "fade")
+                mp.refresh_rooms()
         elif event.type == pygame.MOUSEWHEEL and mp.rooms:
             direction = -1 if event.y > 0 else 1
             mp.room_index = (mp.room_index + direction) % len(mp.rooms)
@@ -289,7 +420,15 @@ class MultiplayerRoomsScene(Scene):
             theme.TEXT_DIM,
             pos=(WIDTH // 2, 178),
         )
-        if not mp.rooms:
+        if mp.rooms_loading:
+            theme.draw_text(
+                surface,
+                "Recherche des salons disponibles...",
+                24,
+                theme.TEXT_DIM,
+                pos=(WIDTH // 2, 300),
+            )
+        elif not mp.rooms and not mp.error:
             theme.draw_text(
                 surface,
                 "Aucun salon disponible pour le moment.",
@@ -364,8 +503,17 @@ class MultiplayerLobbyScene(Scene):
             theme.TEXT_DIM,
             pos=(WIDTH // 2, 190),
         )
+        level = self.state.current_level
+        if level is not None:
+            theme.draw_text(
+                surface,
+                f"Musique : {level['name']}",
+                19,
+                theme.TEXT_DIM,
+                pos=(WIDTH // 2, 222),
+            )
         for i, player in enumerate(mp.players.values()):
-            rect = pygame.Rect(250, 235 + i * 58, 500, 48)
+            rect = pygame.Rect(250, 258 + i * 52, 500, 46)
             ready = bool(player.get("ready"))
             theme.draw_panel(surface, rect, theme.VALID if ready else theme.ACCENT, 0.4)
             theme.draw_text(surface, player["name"], 22, anchor="midleft",

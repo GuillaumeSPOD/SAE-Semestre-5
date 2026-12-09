@@ -311,6 +311,87 @@ class MultiplayerTests(unittest.IsolatedAsyncioTestCase):
         finally:
             await manager.close()
 
+    async def test_music_catalog_can_be_read_from_the_game_server(self):
+        manager = GameRoomManager(
+            self.level,
+            host="127.0.0.1",
+            port=0,
+            audio_path=self.audio_path,
+        )
+        await manager.start()
+        try:
+            songs = await GameClient.list_music("127.0.0.1", manager.port)
+            self.assertEqual(len(songs), 1)
+            self.assertEqual(songs[0]["title"], self.level["title"])
+            self.assertEqual(songs[0]["difficulty"], self.level["difficulty"])
+        finally:
+            await manager.close()
+
+    async def test_room_creator_can_select_a_server_available_song(self):
+        other_audio_path = self.root / "other-track.wav"
+        other_audio_bytes = b"a different song on the server"
+        other_audio_path.write_bytes(other_audio_bytes)
+        other_level = {
+            **self.level,
+            "title": "Other track",
+            "audio_hash": hashlib.sha256(other_audio_bytes).hexdigest(),
+        }
+        manager = GameRoomManager(
+            self.level,
+            host="127.0.0.1",
+            port=0,
+            audio_path=self.audio_path,
+            available_games={42: (other_level, other_audio_path)},
+            music_catalog=[{
+                "song_id": 42,
+                "title": "Other track",
+                "difficulty": other_level["difficulty"],
+            }],
+        )
+        await manager.start()
+        creator = GameClient(self.root / "selected_track_songs")
+        try:
+            welcome = await creator.connect(
+                "127.0.0.1",
+                "Alice",
+                manager.port,
+                create_room=True,
+                song_id=42,
+            )
+            self.assertEqual(creator.level, other_level)
+            self.assertEqual(creator.audio_path.read_bytes(), other_audio_bytes)
+            self.assertEqual(welcome["room_code"], manager._rooms[0].room_id)
+        finally:
+            await creator.close()
+            await manager.close()
+
+    async def test_room_creator_cannot_select_an_unavailable_song(self):
+        manager = GameRoomManager(
+            self.level,
+            host="127.0.0.1",
+            port=0,
+            audio_path=self.audio_path,
+            available_games={42: (self.level, self.audio_path)},
+            music_catalog=[{
+                "song_id": 42,
+                "title": "Test",
+                "difficulty": 1,
+            }],
+        )
+        await manager.start()
+        session = GameSession("127.0.0.1", "Alice", manager.port)
+        try:
+            session.start(create_room=True, song_id=999)
+            message = await asyncio.wait_for(
+                asyncio.to_thread(session.messages.get, True, 3),
+                timeout=4,
+            )
+            self.assertEqual(message["type"], "NETWORK_ERROR")
+            self.assertIn("n'est plus disponible", message["message"])
+        finally:
+            session.stop()
+            await manager.close()
+
     async def test_game_session_lists_rooms_without_exposing_join_codes(self):
         manager = GameRoomManager(
             self.level,

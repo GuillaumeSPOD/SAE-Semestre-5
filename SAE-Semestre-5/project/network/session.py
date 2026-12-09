@@ -32,18 +32,28 @@ class GameSession:
         create_room: bool = False,
         room_code: str | None = None,
         list_rooms: bool = False,
+        list_music: bool = False,
+        song_id: int | None = None,
     ) -> None:
         selected_modes = sum(
-            (create_room, room_code is not None, list_rooms)
+            (create_room, room_code is not None, list_rooms, list_music)
         )
         if selected_modes != 1:
             raise ValueError(
-                "Choisissez une seule action : creer, lister ou rejoindre "
-                "par code."
+                "Choisissez une seule action : creer, lister les salons, "
+                "lister les musiques ou rejoindre par code."
             )
+        if song_id is not None and (
+            not create_room
+            or isinstance(song_id, bool)
+            or not isinstance(song_id, int)
+        ):
+            raise ValueError("La musique ne peut etre choisie qu'a la creation.")
         self._create_room = create_room
         self._room_code = room_code.strip().upper() if room_code else None
         self._list_rooms_only = list_rooms
+        self._list_music_only = list_music
+        self._song_id = song_id
         self._thread.start()
 
     def send(self, operation: str, *args: Any) -> None:
@@ -79,12 +89,17 @@ class GameSession:
                 rooms = await GameClient.list_rooms(self.host, self.port)
                 self.messages.put({"type": "ROOMS", "rooms": rooms})
                 return
+            if self._list_music_only:
+                songs = await GameClient.list_music(self.host, self.port)
+                self.messages.put({"type": "MUSIC", "songs": songs})
+                return
             welcome = await self._client.connect(
                 self.host,
                 self.name,
                 port=self.port,
                 room_id=self._room_code,
                 create_room=self._create_room,
+                song_id=self._song_id,
             )
             self.messages.put({
                 "type": "CONNECTED",

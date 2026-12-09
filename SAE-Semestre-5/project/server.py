@@ -167,6 +167,40 @@ def load_game_from_library(
     }, audio_path
 
 
+def load_available_games(
+    connection,
+    songs_dir: Path,
+    *,
+    difficulty: int | None = None,
+) -> tuple[dict[int, tuple[dict, Path]], list[dict]]:
+    games = {}
+    catalog = []
+    for song in repo.list_songs(connection):
+        levels = repo.list_levels(connection, song["id"])
+        if difficulty is not None and not any(
+            level["difficulty"] == difficulty for level in levels
+        ):
+            continue
+        if not levels:
+            continue
+        audio_path = songs_dir / song["filename"]
+        if audio_path.suffix.lower() != ".wav" or not audio_path.is_file():
+            continue
+        level, audio_path = load_game_from_library(
+            connection,
+            songs_dir,
+            song_id=song["id"],
+            difficulty=difficulty,
+        )
+        games[song["id"]] = (level, audio_path)
+        catalog.append({
+            "song_id": song["id"],
+            "title": song["title"],
+            "difficulty": level["difficulty"],
+        })
+    return games, catalog
+
+
 def render_prometheus_metrics(game_host: GameRoomManager) -> bytes:
     snapshot = game_host.metrics_snapshot()
     lines = []
@@ -229,12 +263,20 @@ async def _handle_metrics_connection(
 
 async def run_server() -> None:
     with closing(db.connect()) as connection:
+        selected_level_id = _optional_integer_setting("GAME_LEVEL_ID")
+        selected_song_id = _optional_integer_setting("GAME_SONG_ID")
+        selected_difficulty = _optional_integer_setting("GAME_DIFFICULTY")
         level, audio_path = load_game_from_library(
             connection,
             SONGS_DIR,
-            level_id=_optional_integer_setting("GAME_LEVEL_ID"),
-            song_id=_optional_integer_setting("GAME_SONG_ID"),
-            difficulty=_optional_integer_setting("GAME_DIFFICULTY"),
+            level_id=selected_level_id,
+            song_id=selected_song_id,
+            difficulty=selected_difficulty,
+        )
+        available_games, music_catalog = load_available_games(
+            connection,
+            SONGS_DIR,
+            difficulty=selected_difficulty,
         )
 
     game_host = GameRoomManager(
@@ -245,6 +287,8 @@ async def run_server() -> None:
         audio_path=audio_path,
         min_players=_integer_setting("GAME_MIN_PLAYERS", 2),
         max_players=_integer_setting("GAME_MAX_PLAYERS", 8),
+        available_games=available_games,
+        music_catalog=music_catalog,
     )
     logging.info(
         "Niveau charge: %s (difficulte %s), musique: %s",

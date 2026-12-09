@@ -9,6 +9,7 @@ from app.scenes.main_menu import MainMenuScene
 from app.scenes.multiplayer import (
     MultiplayerConnectingScene,
     MultiplayerLobbyScene,
+    MultiplayerMusicScene,
     MultiplayerRoomsScene,
     MultiplayerSetupScene,
 )
@@ -38,6 +39,7 @@ def build_manager():
     manager.register("settings", SettingsScene(manager))
     manager.register("mp_setup", MultiplayerSetupScene(manager))
     manager.register("mp_connecting", MultiplayerConnectingScene(manager))
+    manager.register("mp_music", MultiplayerMusicScene(manager))
     manager.register("mp_rooms", MultiplayerRoomsScene(manager))
     manager.register("mp_lobby", MultiplayerLobbyScene(manager))
     manager.register("gameplay", GameplayScene(manager))

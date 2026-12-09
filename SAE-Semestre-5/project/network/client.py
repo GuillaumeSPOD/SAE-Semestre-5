@@ -36,6 +36,7 @@ class GameClient:
         room_id: str | None = None,
         *,
         create_room: bool = False,
+        song_id: int | None = None,
     ) -> dict[str, Any]:
         if self.writer is not None:
             raise RuntimeError("Le client est deja connecte.")
@@ -48,6 +49,8 @@ class GameClient:
                     "type": "CREATE_ROOM",
                     "name": player_name.strip(),
                 }
+                if song_id is not None:
+                    request["song_id"] = song_id
             elif room_id is not None:
                 request = {
                     "type": "JOIN_ROOM",
@@ -104,6 +107,29 @@ class GameClient:
             if not isinstance(rooms, list):
                 raise ConnectionError("Liste de salons invalide.")
             return rooms
+        finally:
+            writer.close()
+            await writer.wait_closed()
+
+    @staticmethod
+    async def list_music(host: str, port: int = TCP_PORT) -> list[dict[str, Any]]:
+        reader, writer = await asyncio.wait_for(
+            asyncio.open_connection(host, port), timeout=10
+        )
+        try:
+            writer.write(encode_message({"type": "LIST_MUSIC"}))
+            await writer.drain()
+            response = await asyncio.wait_for(read_message(reader), timeout=10)
+            if response["type"] == "ERROR":
+                raise ConnectionError(
+                    response.get("message", "Catalogue musical indisponible.")
+                )
+            if response["type"] != "MUSIC":
+                raise ConnectionError("Reponse MUSIC attendue.")
+            songs = response.get("songs")
+            if not isinstance(songs, list):
+                raise ConnectionError("Catalogue musical invalide.")
+            return songs
         finally:
             writer.close()
             await writer.wait_closed()
