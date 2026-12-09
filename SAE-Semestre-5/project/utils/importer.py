@@ -28,6 +28,7 @@ from data import repo
 from generation import pipeline
 from utils.hashing import sha256_file
 from utils.jobs import LevelJob
+from utils.validation import normalize_level_columns
 import traceback
 
 ACCEPTED_EXTENSIONS = {".wav"}  # le generateur n'accepte que le WAV
@@ -111,6 +112,7 @@ def load_generated_level(connection, level_id):
     stored_level = repo.get_level(connection, level_id)
     if stored_level is None:
         raise ValueError("Le niveau genere est introuvable dans la base.")
+    stored_level = normalize_level_columns(stored_level)
 
     song = repo.get_song_by_hash(connection, stored_level["audio_hash"])
     if song is None:

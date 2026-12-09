@@ -7,9 +7,10 @@ import signal
 from contextlib import closing
 from pathlib import Path
 
-from config import SONGS_DIR, TCP_PORT
+from config import GENERATOR_VERSION, SONGS_DIR, TCP_PORT
 from data import db, repo
 from network.host import GameRoomManager
+from utils.validation import normalize_level_columns
 
 _METRIC_DESCRIPTIONS = {
     "beatforge_server_up": (
@@ -103,7 +104,15 @@ def load_game_from_library(
         for song in repo.list_songs(connection):
             if song_id is not None and song["id"] != song_id:
                 continue
-            for available_level in repo.list_levels(connection, song["id"]):
+            available_levels = sorted(
+                repo.list_levels(connection, song["id"]),
+                key=lambda available: (
+                    available["difficulty"],
+                    available["generator_version"] != GENERATOR_VERSION,
+                    -available["generator_version"],
+                ),
+            )
+            for available_level in available_levels:
                 if (
                     difficulty is not None
                     and available_level["difficulty"] != difficulty
@@ -141,8 +150,9 @@ def load_game_from_library(
         raise FileNotFoundError(
             f"Fichier WAV associe au niveau introuvable: {audio_path}"
         )
-    network_level = {
-        field: level[field]
+    network_level = normalize_level_columns(level)
+    return {
+        field: network_level[field]
         for field in (
             "version",
             "generator_version",
@@ -154,8 +164,7 @@ def load_game_from_library(
             "difficulty",
             "notes",
         )
-    }
-    return network_level, audio_path
+    }, audio_path
 
 
 def render_prometheus_metrics(game_host: GameRoomManager) -> bytes:

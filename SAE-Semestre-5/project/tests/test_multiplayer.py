@@ -314,6 +314,34 @@ class MultiplayerTests(unittest.IsolatedAsyncioTestCase):
             session.stop()
             await manager.close()
 
+    async def test_server_validation_error_is_not_mislabeled_as_socket_failure(self):
+        invalid_level = {
+            **self.level,
+            "notes": [[100, 4, 0]],
+        }
+        manager = GameRoomManager(
+            invalid_level,
+            host="127.0.0.1",
+            port=0,
+            audio_path=self.audio_path,
+        )
+        await manager.start()
+        session = GameSession("127.0.0.1", "Alice", manager.port)
+        try:
+            session.start(create_room=True)
+            message = await asyncio.wait_for(
+                asyncio.to_thread(session.messages.get, True, 3),
+                timeout=4,
+            )
+            self.assertEqual(message["type"], "NETWORK_ERROR")
+            self.assertEqual(
+                message["message"],
+                "Colonne ou duree de note invalide.",
+            )
+        finally:
+            session.stop()
+            await manager.close()
+
     async def test_players_can_join_created_room_using_its_code(self):
         manager = GameRoomManager(
             self.level,

@@ -9,8 +9,14 @@ from config import COLUMNS, FORMAT_VERSION, MAX_LEVEL_NOTES
 _HASH_PATTERN = re.compile(r"^[0-9a-f]{64}$")
 
 
-def validate_level(level: Any) -> None:
+def validate_level(level: Any, *, column_count: int = COLUMNS) -> None:
     """Raise ValueError when a level cannot safely be used or transferred."""
+    if (
+        isinstance(column_count, bool)
+        or not isinstance(column_count, int)
+        or column_count < 1
+    ):
+        raise ValueError("Le nombre de colonnes doit etre un entier positif.")
     if not isinstance(level, dict):
         raise ValueError("Le niveau doit etre un objet JSON.")
 
@@ -51,7 +57,7 @@ def validate_level(level: Any) -> None:
     if not isinstance(notes, list) or len(notes) > MAX_LEVEL_NOTES:
         raise ValueError("Liste de notes invalide ou trop volumineuse.")
     previous_time = -1
-    last_end_by_column = [-1] * COLUMNS
+    last_end_by_column: dict[int, int] = {}
     for note in notes:
         if not isinstance(note, (list, tuple)) or len(note) != 3:
             raise ValueError("Chaque note doit etre [time_ms, column, hold_ms].")
@@ -60,9 +66,59 @@ def validate_level(level: Any) -> None:
             raise ValueError("Les valeurs d'une note doivent etre des entiers.")
         if not 0 <= time_ms <= level["duration_ms"] or time_ms < previous_time:
             raise ValueError("Les notes doivent etre triees et dans la duree du niveau.")
-        if not 0 <= column < COLUMNS or hold_ms < 0:
+        if not 0 <= column < column_count or hold_ms < 0:
             raise ValueError("Colonne ou duree de note invalide.")
-        if time_ms < last_end_by_column[column]:
+        if time_ms < last_end_by_column.get(column, -1):
             raise ValueError("Deux notes se chevauchent dans la meme colonne.")
         last_end_by_column[column] = time_ms + hold_ms
         previous_time = time_ms
+
+
+def normalize_level_columns(level: Any) -> dict[str, Any]:
+    """Adapt stored legacy levels to the current lane count, then validate."""
+    if not isinstance(level, dict):
+        validate_level(level)
+        raise ValueError("Le niveau doit etre un objet JSON.")
+    notes = level.get("notes")
+    if not isinstance(notes, list):
+        validate_level(level)
+        raise ValueError("Liste de notes invalide ou trop volumineuse.")
+
+    nonnegative_columns = [
+        note[1]
+        for note in notes
+        if isinstance(note, (list, tuple))
+        and len(note) == 3
+        and isinstance(note[1], int)
+        and not isinstance(note[1], bool)
+        and note[1] >= 0
+    ]
+    source_column_count = max(
+        COLUMNS,
+        max(nonnegative_columns, default=-1) + 1,
+    )
+    validate_level(level, column_count=source_column_count)
+    if source_column_count == COLUMNS:
+        return level
+
+    last_end_by_column = [-1] * COLUMNS
+    normalized_notes = []
+    for time_ms, column, hold_ms in notes:
+        preferred_column = min(column, COLUMNS - 1)
+        for shift in range(COLUMNS):
+            target_column = (preferred_column + shift) % COLUMNS
+            if time_ms >= last_end_by_column[target_column]:
+                normalized_notes.append(
+                    [time_ms, target_column, hold_ms]
+                )
+                last_end_by_column[target_column] = time_ms + hold_ms
+                break
+        else:
+            raise ValueError(
+                "Ce niveau contient trop de notes simultanees pour "
+                f"{COLUMNS} pistes. Regenerez le niveau."
+            )
+
+    normalized_level = {**level, "notes": normalized_notes}
+    validate_level(normalized_level)
+    return normalized_level

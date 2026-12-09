@@ -87,7 +87,16 @@ class GameSession:
                 self.messages.put(message)
         except (OSError, ConnectionError, ValueError, asyncio.TimeoutError) as error:
             if not self._stop_requested.is_set():
-                if isinstance(error, OSError):
+                if isinstance(error, OSError) and (
+                    isinstance(error, ConnectionRefusedError)
+                    or getattr(error, "winerror", None) in {10061, 1225}
+                ):
+                    message = connection_error_message(
+                        error, self.host, self.port
+                    )
+                elif isinstance(error, ConnectionError):
+                    message = str(error)
+                elif isinstance(error, OSError):
                     message = connection_error_message(
                         error, self.host, self.port
                     )

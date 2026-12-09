@@ -39,10 +39,10 @@ class GeneratedLevelImportTests(unittest.TestCase):
             self.assertEqual(level["name"], "Test track")
             self.assertEqual(level["audio_path"], audio_path)
             self.assertEqual(level["data"]["average_bpm"], 120.0)
-            self.assertEqual(level["data"]["columns"], 5)
+            self.assertEqual(level["data"]["columns"], 4)
             self.assertEqual(level["data"]["notes"], [
                 {"id": 0, "time_ms": 100, "column": 2, "duration_ms": 250},
-                {"id": 1, "time_ms": 500, "column": 4, "duration_ms": 0},
+                {"id": 1, "time_ms": 500, "column": 3, "duration_ms": 0},
             ])
 
 

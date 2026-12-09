@@ -65,6 +65,57 @@ class ServerLibraryTests(unittest.TestCase):
         self.assertEqual(level["difficulty"], 20)
         self.assertEqual(audio_path, self.audio_path)
 
+    def test_prefers_current_generator_when_same_difficulty_is_available(self):
+        repo.add_level(
+            self.connection,
+            self.song_id,
+            {
+                "version": 1,
+                "generator_version": 2,
+                "audio_hash": self.audio_hash,
+                "title": "Current track",
+                "duration_ms": 1000,
+                "preview_ms": 0,
+                "bpm": 120.0,
+                "difficulty": 20,
+                "notes": [[100, 0, 0]],
+            },
+        )
+
+        level, _ = load_game_from_library(
+            self.connection,
+            self.songs_directory,
+        )
+
+        self.assertEqual(level["difficulty"], 20)
+        self.assertEqual(level["generator_version"], 2)
+
+    def test_legacy_five_lane_level_is_adapted_for_current_four_lane_game(self):
+        legacy_level_id = repo.add_level(
+            self.connection,
+            self.song_id,
+            {
+                "version": 1,
+                "generator_version": 1,
+                "audio_hash": self.audio_hash,
+                "title": "Legacy five-lane track",
+                "duration_ms": 1000,
+                "preview_ms": 0,
+                "bpm": 120.0,
+                "difficulty": 60,
+                "notes": [[100, 3, 200], [100, 4, 0]],
+            },
+        )
+
+        level, _ = load_game_from_library(
+            self.connection,
+            self.songs_directory,
+            level_id=legacy_level_id,
+        )
+
+        self.assertEqual(level["notes"], [[100, 3, 200], [100, 0, 0]])
+        self.assertEqual(level["generator_version"], 1)
+
     def test_missing_requested_difficulty_is_reported(self):
         with self.assertRaisesRegex(ValueError, "Aucun niveau genere"):
             load_game_from_library(
