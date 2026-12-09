@@ -34,6 +34,8 @@ class GameSession:
         list_rooms: bool = False,
         list_music: bool = False,
         song_id: int | None = None,
+        custom_level: dict[str, Any] | None = None,
+        custom_audio_path: str | Path | None = None,
     ) -> None:
         selected_modes = sum(
             (create_room, room_code is not None, list_rooms, list_music)
@@ -49,11 +51,23 @@ class GameSession:
             or not isinstance(song_id, int)
         ):
             raise ValueError("La musique ne peut etre choisie qu'a la creation.")
+        if (custom_level is None) != (custom_audio_path is None):
+            raise ValueError(
+                "Le niveau et son fichier audio doivent etre fournis ensemble."
+            )
+        if custom_level is not None and (
+            not create_room or song_id is not None
+        ):
+            raise ValueError(
+                "Un niveau WAV personnalise est uniquement accepte a la creation."
+            )
         self._create_room = create_room
         self._room_code = room_code.strip().upper() if room_code else None
         self._list_rooms_only = list_rooms
         self._list_music_only = list_music
         self._song_id = song_id
+        self._custom_level = custom_level
+        self._custom_audio_path = custom_audio_path
         self._thread.start()
 
     def send(self, operation: str, *args: Any) -> None:
@@ -100,6 +114,8 @@ class GameSession:
                 room_id=self._room_code,
                 create_room=self._create_room,
                 song_id=self._song_id,
+                custom_level=self._custom_level,
+                custom_audio_path=self._custom_audio_path,
             )
             self.messages.put({
                 "type": "CONNECTED",

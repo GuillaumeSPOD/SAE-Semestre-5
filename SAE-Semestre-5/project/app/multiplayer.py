@@ -36,7 +36,17 @@ class MultiplayerClient:
         configured_host = os.environ.get("GAME_SERVER_HOST", "").strip()
         return host.strip() or configured_host or "10.1.136.50"
 
-    def launch(self, host, name, *, create_room, room_code=None, song_id=None):
+    def launch(
+        self,
+        host,
+        name,
+        *,
+        create_room,
+        room_code=None,
+        song_id=None,
+        custom_level=None,
+        custom_audio_path=None,
+    ):
         """Retourne True si la session a demarre, sinon renseigne self.error."""
         host = self._resolve_host(host)
         name = name.strip()
@@ -61,6 +71,8 @@ class MultiplayerClient:
                 create_room=create_room,
                 room_code=None if create_room else room_code,
                 song_id=song_id,
+                custom_level=custom_level,
+                custom_audio_path=custom_audio_path,
             )
             self.room_code = ""
             self.selected_room = None

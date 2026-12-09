@@ -473,6 +473,49 @@ class MultiplayerTests(unittest.IsolatedAsyncioTestCase):
             session.stop()
             await manager.close()
 
+    async def test_custom_wav_level_creates_a_room_and_is_shared_with_players(self):
+        manager = GameRoomManager(
+            self.level,
+            host="127.0.0.1",
+            port=0,
+            audio_path=self.audio_path,
+        )
+        await manager.start()
+        creator = GameClient(self.root / "custom_creator_songs")
+        guest = GameClient(self.root / "custom_guest_songs")
+        custom_bytes = b"custom generated wav audio"
+        custom_path = self.root / "custom.wav"
+        custom_path.write_bytes(custom_bytes)
+        custom_level = {
+            **self.level,
+            "title": "Custom generated level",
+            "audio_hash": hashlib.sha256(custom_bytes).hexdigest(),
+        }
+        try:
+            welcome = await creator.connect(
+                "127.0.0.1",
+                "Alice",
+                manager.port,
+                create_room=True,
+                custom_level=custom_level,
+                custom_audio_path=custom_path,
+            )
+            self.assertEqual(creator.level, custom_level)
+            self.assertEqual(creator.audio_path.read_bytes(), custom_bytes)
+
+            await guest.connect(
+                "127.0.0.1",
+                "Bob",
+                manager.port,
+                room_id=welcome["room_code"],
+            )
+            self.assertEqual(guest.level, custom_level)
+            self.assertEqual(guest.audio_path.read_bytes(), custom_bytes)
+        finally:
+            await creator.close()
+            await guest.close()
+            await manager.close()
+
     async def test_server_validation_error_is_not_mislabeled_as_socket_failure(self):
         invalid_level = {
             **self.level,

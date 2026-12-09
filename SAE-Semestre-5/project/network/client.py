@@ -15,6 +15,14 @@ from network.protocol import ProtocolError, encode_message, read_message
 from utils.validation import validate_level
 
 
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as audio_file:
+        while chunk := audio_file.read(1024 * 1024):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 class GameClient:
     def __init__(self, audio_dir: str | Path = SONGS_DIR) -> None:
         self.audio_dir = Path(audio_dir)
@@ -37,14 +45,41 @@ class GameClient:
         *,
         create_room: bool = False,
         song_id: int | None = None,
+        custom_level: dict[str, Any] | None = None,
+        custom_audio_path: str | Path | None = None,
     ) -> dict[str, Any]:
         if self.writer is not None:
             raise RuntimeError("Le client est deja connecte.")
         if not player_name.strip() or len(player_name) > 24:
             raise ValueError("Pseudo invalide.")
+        if (custom_level is None) != (custom_audio_path is None):
+            raise ValueError("Le niveau et son fichier audio doivent etre fournis ensemble.")
+        if custom_level is not None:
+            if not create_room or song_id is not None:
+                raise ValueError(
+                    "Un niveau WAV personnalise est uniquement accepte a la creation."
+                )
+            validate_level(custom_level)
+            custom_audio_path = Path(custom_audio_path)
+            if (
+                custom_audio_path.suffix.lower() != ".wav"
+                or not custom_audio_path.is_file()
+            ):
+                raise ValueError("Le fichier audio personnalise doit etre un WAV.")
+            size = custom_audio_path.stat().st_size
+            if not 0 < size <= MAX_AUDIO_SIZE_BYTES:
+                raise ValueError("Taille de fichier audio invalide ou trop importante.")
+            if _sha256_file(custom_audio_path) != custom_level["audio_hash"]:
+                raise ValueError("Le hash audio ne correspond pas au niveau.")
         self.reader, self.writer = await asyncio.open_connection(host, port)
         try:
-            if create_room:
+            if custom_level is not None:
+                request = {
+                    "type": "CREATE_ROOM_CUSTOM",
+                    "name": player_name.strip(),
+                    "level": custom_level,
+                }
+            elif create_room:
                 request = {
                     "type": "CREATE_ROOM",
                     "name": player_name.strip(),
@@ -64,6 +99,8 @@ class GameClient:
                     "room_id": None,
                 }
             await self._send(request)
+            if custom_level is not None:
+                await self._send_custom_audio(custom_audio_path, custom_level)
             welcome = await asyncio.wait_for(read_message(self.reader), timeout=10)
             if welcome["type"] == "ERROR":
                 raise ConnectionError(welcome.get("message", "Connexion refusee."))
@@ -195,6 +232,32 @@ class GameClient:
         async with self._send_lock:
             self.writer.write(encode_message(message))
             await self.writer.drain()
+
+    async def _send_custom_audio(
+        self, audio_path: str | Path, level: dict[str, Any]
+    ) -> None:
+        path = Path(audio_path)
+        size = path.stat().st_size
+        await self._send({
+            "type": "CUSTOM_AUDIO_BEGIN",
+            "audio_hash": level["audio_hash"],
+            "size": size,
+            "extension": ".wav",
+        })
+        digest = hashlib.sha256()
+        sent = 0
+        with path.open("rb") as audio_file:
+            while chunk := audio_file.read(NETWORK_AUDIO_CHUNK_SIZE):
+                digest.update(chunk)
+                await self._send({
+                    "type": "CUSTOM_AUDIO_CHUNK",
+                    "offset": sent,
+                    "data": base64.b64encode(chunk).decode("ascii"),
+                })
+                sent += len(chunk)
+        if digest.hexdigest() != level["audio_hash"] or sent != size:
+            raise ValueError("Le fichier audio a change pendant son transfert.")
+        await self._send({"type": "CUSTOM_AUDIO_END"})
 
     async def _receive_audio(self) -> Path:
         assert self.reader is not None

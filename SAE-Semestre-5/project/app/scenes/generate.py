@@ -21,15 +21,34 @@ class GenerateScene(Scene):
         self.message = ""
         self.message_color = theme.TEXT_DIM
         self.index = 0
+        self.return_scene = "main_menu"
+        self.multiplayer_creation = False
         self.b_choose = Button("Choisir un WAV", cx, 225)
         self.slider = Slider((cx - 250, 395, 500, 14), 0, 100, self.state.difficulty)
         self.b_generate = Button("Generer", cx, 465, color=theme.ACCENT_BLUE)
-        self.b_play = Button("Jouer ce niveau", cx, 535, color=theme.VALID)
+        self.b_play = Button(
+            "Jouer ce niveau", cx, 535, width=440, color=theme.VALID
+        )
         self.b_back = Button("Retour", cx, 605, height=50)
 
     def on_enter(self):
         self.slider.value = self.state.difficulty
         self.index = 0
+
+    def open_for(self, return_scene, *, multiplayer_creation=False):
+        self.return_scene = return_scene
+        self.multiplayer_creation = multiplayer_creation
+        self.audio_path = None
+        self.active_import = None
+        self.level_id = None
+        self.message = ""
+        self.message_color = theme.TEXT_DIM
+        self.index = 0
+        self.b_play.label = (
+            "Creer le salon avec ce niveau"
+            if multiplayer_creation
+            else "Jouer ce niveau"
+        )
 
     def on_exit(self):
         self.slider.dragging = False
@@ -98,13 +117,64 @@ class GenerateScene(Scene):
         elif item == "generate":
             self.start_generation()
         elif item == "play":
+            if self.multiplayer_creation:
+                self.create_multiplayer_room()
+                return
             try:
                 self.manager.play_level(self.level_id)
             except (ImportError, OSError, sqlite3.Error, ValueError, KeyError) as error:
                 self.set_message(f"Lecture impossible : {error}", theme.INVALID)
         elif item == "back":
             self.active_import = None
-            self.manager.go("main_menu")
+            self.manager.go(self.return_scene)
+
+    def create_multiplayer_room(self):
+        try:
+            from data import repo
+            from utils.importer import load_generated_level
+            from utils.validation import normalize_level_columns
+
+            stored_level = repo.get_level(self.state.db(), self.level_id)
+            if stored_level is None:
+                raise ValueError("Le niveau genere est introuvable.")
+            level = normalize_level_columns(stored_level)
+            audio_path = load_generated_level(
+                self.state.db(), self.level_id
+            )["audio_path"]
+            network_level = {
+                field: level[field]
+                for field in (
+                    "version",
+                    "generator_version",
+                    "audio_hash",
+                    "title",
+                    "duration_ms",
+                    "preview_ms",
+                    "bpm",
+                    "difficulty",
+                    "notes",
+                )
+            }
+            if self.manager.mp.launch(
+                self.state.mp_host,
+                self.state.mp_name,
+                create_room=True,
+                custom_level=network_level,
+                custom_audio_path=audio_path,
+            ):
+                self.manager.go("mp_connecting", "fade")
+            else:
+                self.set_message(self.manager.mp.error, theme.INVALID)
+        except (
+            ImportError,
+            OSError,
+            sqlite3.Error,
+            ValueError,
+            KeyError,
+        ) as error:
+            self.set_message(
+                f"Creation du salon impossible : {error}", theme.INVALID
+            )
 
     def handle_event(self, event):
         busy = self.active_import is not None

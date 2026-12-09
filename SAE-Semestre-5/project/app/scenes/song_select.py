@@ -6,6 +6,7 @@ from app.library import scan_songs
 from app.scene import Scene
 from app.ui import theme
 from app.ui.theme import WIDTH, HEIGHT
+from app.ui.widgets import Button
 from utils.mathutil import clamp, lerp
 
 VIEW_TOP = 120
@@ -28,6 +29,14 @@ class SongSelectScene(Scene):
         self.scroll = 0.0
         self.scroll_target = 0.0
         self.message = ""
+        self.generate_button = Button(
+            "Generer depuis un WAV",
+            WIDTH - 145,
+            HEIGHT - 58,
+            width=260,
+            height=44,
+            color=theme.ACCENT_BLUE,
+        )
 
     def on_enter(self):
         self.message = ""
@@ -106,10 +115,16 @@ class SongSelectScene(Scene):
         elif key[0] == "level":
             self.play_level(key[1], key[2])
 
+    def open_generator(self):
+        self.manager.scenes["generate"].open_for("song_select")
+        self.manager.go("generate", "fade")
+
     def handle_event(self, event):
         if event.type == pygame.KEYDOWN:
             if event.key == pygame.K_ESCAPE:
                 self.manager.go("main_menu")
+            elif event.key == pygame.K_g:
+                self.open_generator()
             elif event.key == pygame.K_UP:
                 self.move(-1)
             elif event.key == pygame.K_DOWN:
@@ -124,6 +139,9 @@ class SongSelectScene(Scene):
             )
 
         elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+            if self.generate_button.hit(event.pos):
+                self.open_generator()
+                return
             rows, _ = self.layout()
             if not (VIEW_TOP <= event.pos[1] <= VIEW_BOTTOM):
                 return
@@ -136,6 +154,7 @@ class SongSelectScene(Scene):
 
     def update(self, dt):
         self.scroll = lerp(self.scroll, self.scroll_target, min(1.0, dt * 14.0))
+        self.generate_button.update(dt)
 
     # ---- rendu ----
 
@@ -145,7 +164,10 @@ class SongSelectScene(Scene):
         if not self.songs:
             theme.draw_text(surface, "Aucune musique enregistree.", 26,
                             theme.WARNING, pos=(WIDTH // 2, HEIGHT // 2 - 20))
-            theme.draw_text(surface, "Utilise 'Generer un niveau' depuis le menu.", 20,
+            theme.draw_text(
+                            surface,
+                            "Appuie sur G ou clique sur Generer depuis un WAV.",
+                            20,
                             theme.TEXT_DIM, pos=(WIDTH // 2, HEIGHT // 2 + 20))
         else:
             rows, _ = self.layout()
@@ -165,9 +187,13 @@ class SongSelectScene(Scene):
             theme.draw_text(surface, self.message, 18, theme.INVALID,
                             pos=(WIDTH // 2, HEIGHT - 50))
         theme.draw_text(
-            surface, "Haut/Bas ou molette : defiler | Entree : ouvrir / jouer | Echap : retour",
-            17, theme.TEXT_DIM, pos=(WIDTH // 2, HEIGHT - 25),
+            surface,
+            "Haut/Bas ou molette : defiler | Entree : ouvrir / jouer | G : generer depuis un WAV",
+            16,
+            theme.TEXT_DIM,
+            pos=(WIDTH // 2 - 120, HEIGHT - 25),
         )
+        self.generate_button.draw(surface)
 
     def draw_row(self, surface, key, rect, intensity):
         if key[0] == "song":
@@ -204,4 +230,3 @@ class SongSelectScene(Scene):
             sub = pygame.Rect(rect.x + 40, rect.y, rect.w - 40, rect.h)
             theme.draw_text(surface, "Aucun niveau genere pour cette musique", 18,
                             theme.TEXT_DIM, anchor="midleft", pos=(sub.x + 18, sub.centery))
-

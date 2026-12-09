@@ -2,10 +2,13 @@
 
 import asyncio
 import base64
+import binascii
 import hashlib
 import logging
 import math
+import os
 import secrets
+import tempfile
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -432,6 +435,9 @@ class GameRoomManager:
         self.audio_path = Path(audio_path)
         self.min_players = min_players
         self.max_players = max_players
+        self._custom_audio_dir = tempfile.TemporaryDirectory(
+            prefix="beatforge-custom-"
+        )
         self.available_games = available_games or {}
         self.music_catalog = (
             list(music_catalog)
@@ -455,13 +461,21 @@ class GameRoomManager:
         self._rooms: list[GameHost] = []
         self._rooms_lock = asyncio.Lock()
 
-    def _new_room(self, song_id: int | None = None) -> GameHost:
+    def _new_room(
+        self,
+        song_id: int | None = None,
+        custom_game: tuple[dict[str, Any], Path] | None = None,
+    ) -> GameHost:
         alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
         room_code = "".join(secrets.choice(alphabet) for _ in range(6))
         while any(room.room_id == room_code for room in self._rooms):
             room_code = "".join(secrets.choice(alphabet) for _ in range(6))
         level, audio_path = self.level, self.audio_path
-        if song_id is not None:
+        if custom_game is not None:
+            if song_id is not None:
+                raise ValueError("Choisissez une seule source de musique.")
+            level, audio_path = custom_game
+        elif song_id is not None:
             selected_game = self.available_games.get(song_id)
             if selected_game is None:
                 raise ValueError("Cette musique n'est plus disponible sur le serveur.")
@@ -496,6 +510,7 @@ class GameRoomManager:
             *(room.close() for room in self._rooms),
             return_exceptions=True,
         )
+        self._custom_audio_dir.cleanup()
 
     def metrics_snapshot(self) -> dict[str, int | float]:
         snapshots = [room.metrics_snapshot() for room in self._rooms]
@@ -561,7 +576,9 @@ class GameRoomManager:
                 await writer.wait_closed()
                 return
             request_type = request.get("type")
-            if request_type not in {"HELLO", "CREATE_ROOM", "JOIN_ROOM"}:
+            if request_type not in {
+                "HELLO", "CREATE_ROOM", "CREATE_ROOM_CUSTOM", "JOIN_ROOM"
+            }:
                 raise ValueError(
                     "Type de connexion inconnu. Mettez a jour le serveur BeatForge."
                 )
@@ -572,6 +589,16 @@ class GameRoomManager:
                 or len(player_name) > 24
             ):
                 raise ValueError("Pseudo invalide.")
+            custom_game = None
+            if request_type == "CREATE_ROOM_CUSTOM":
+                level = request.get("level")
+                validate_level(level)
+                audio_path = await _receive_custom_audio(
+                    reader,
+                    Path(self._custom_audio_dir.name),
+                    level["audio_hash"],
+                )
+                custom_game = (level, audio_path)
             async with self._rooms_lock:
                 if request_type == "CREATE_ROOM":
                     song_id = request.get("song_id")
@@ -580,6 +607,9 @@ class GameRoomManager:
                     ):
                         raise ValueError("Identifiant de musique invalide.")
                     room = self._new_room(song_id)
+                    hello = {"type": "HELLO", "name": player_name}
+                elif request_type == "CREATE_ROOM_CUSTOM":
+                    room = self._new_room(custom_game=custom_game)
                     hello = {"type": "HELLO", "name": player_name}
                 elif request_type == "JOIN_ROOM":
                     room_code = request.get("room_code")
@@ -669,6 +699,68 @@ class GameRoomManager:
             if not room._game_started and len(room._peers) < room.max_players
         ]
         return rooms
+
+
+async def _receive_custom_audio(
+    reader: asyncio.StreamReader,
+    audio_dir: Path,
+    expected_hash: str,
+) -> Path:
+    begin = await asyncio.wait_for(read_message(reader), timeout=30)
+    size = begin.get("size")
+    if (
+        begin.get("type") != "CUSTOM_AUDIO_BEGIN"
+        or begin.get("audio_hash") != expected_hash
+        or begin.get("extension") != ".wav"
+        or isinstance(size, bool)
+        or not isinstance(size, int)
+        or not 0 < size <= MAX_AUDIO_SIZE_BYTES
+    ):
+        raise ValueError("Informations du WAV personnalise invalides.")
+
+    destination = audio_dir / f"{expected_hash}.wav"
+    descriptor, temporary_name = tempfile.mkstemp(
+        prefix=".upload-", suffix=".part", dir=audio_dir
+    )
+    temporary_path = Path(temporary_name)
+    digest = hashlib.sha256()
+    received = 0
+    try:
+        with os.fdopen(descriptor, "wb") as audio_file:
+            while True:
+                message = await asyncio.wait_for(read_message(reader), timeout=30)
+                if message.get("type") == "CUSTOM_AUDIO_END":
+                    break
+                if message.get("type") != "CUSTOM_AUDIO_CHUNK":
+                    raise ValueError("Bloc WAV personnalise inattendu.")
+                offset = message.get("offset")
+                encoded = message.get("data")
+                if (
+                    isinstance(offset, bool)
+                    or offset != received
+                    or not isinstance(encoded, str)
+                ):
+                    raise ValueError("Ordre des blocs WAV invalide.")
+                try:
+                    chunk = base64.b64decode(encoded, validate=True)
+                except (ValueError, binascii.Error) as error:
+                    raise ValueError("Bloc WAV personnalise invalide.") from error
+                if (
+                    not chunk
+                    or len(chunk) > NETWORK_AUDIO_CHUNK_SIZE
+                    or received + len(chunk) > size
+                ):
+                    raise ValueError("Taille de bloc WAV invalide.")
+                audio_file.write(chunk)
+                digest.update(chunk)
+                received += len(chunk)
+        if received != size or digest.hexdigest() != expected_hash:
+            raise ValueError("Le WAV recu ne correspond pas au niveau.")
+        os.replace(temporary_path, destination)
+        return destination
+    except BaseException:
+        temporary_path.unlink(missing_ok=True)
+        raise
 
 
 def _validate_score(score: Any, accuracy: Any, max_combo: Any) -> dict[str, int | float]:

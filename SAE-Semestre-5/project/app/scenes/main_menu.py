@@ -8,7 +8,7 @@ from app.ui.theme import WIDTH, HEIGHT
 from app.ui.widgets import Button
 
 ENTRIES = (
-    ("Jouer", "song_select", "right"),
+    ("Solo", "song_select", "right"),
     ("Multijoueur", "mp_setup", "down"),
     ("Generer un niveau", "generate", "up"),
     ("Parametres", "settings", "left"),
@@ -35,6 +35,8 @@ class MainMenuScene(Scene):
             return
         if target == "mp_setup":
             self.manager.mp.error = ""
+        if target == "generate":
+            self.manager.scenes["generate"].open_for("main_menu")
         self.manager.go(target)
 
     def handle_event(self, event):
