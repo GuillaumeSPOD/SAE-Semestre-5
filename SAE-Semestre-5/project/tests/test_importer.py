@@ -63,7 +63,7 @@ class FakeJob:
 def make_level(audio_hash, difficulty=3):
     return {
         "version": 1,
-        "generator_version": 1,
+        "generator_version": pipeline.GENERATOR_VERSION,
         "audio_hash": audio_hash,
         "title": "musique",
         "duration_ms": 15000,
@@ -184,7 +184,8 @@ class ImporterTest(unittest.TestCase):
         imp = self.start()
         FakeJob.created[0].finish(error=RuntimeError("libsndfile: format not recognised"))
         self.assertEqual(imp.update(), SongImport.ERROR)
-        self.assertEqual(imp.message, importer.GENERIC_ERROR)
+        self.assertIn("RuntimeError", imp.message)
+        self.assertIn("libsndfile: format not recognised", imp.message)
 
     def test_storage_error(self) -> None:
         imp = self.start()

@@ -23,9 +23,12 @@ class GenerateScene(Scene):
         self.index = 0
         self.return_scene = "main_menu"
         self.multiplayer_creation = False
-        self.b_choose = Button("Choisir un WAV", cx, 225)
+        self.b_choose = Button("1. Choisir un WAV", cx, 225, width=400)
         self.slider = Slider((cx - 250, 395, 500, 14), 0, 100, self.state.difficulty)
-        self.b_generate = Button("Generer", cx, 465, color=theme.ACCENT_BLUE)
+        self.b_generate = Button(
+            "2. Generer le niveau", cx, 465, width=400,
+            color=theme.ACCENT_BLUE,
+        )
         self.b_play = Button(
             "Jouer ce niveau", cx, 535, width=440, color=theme.VALID
         )
@@ -108,6 +111,14 @@ class GenerateScene(Scene):
         except (ImportError, OSError, sqlite3.Error, ValueError) as error:
             self.active_import = None
             self.set_message(f"Generation impossible : {error}", theme.INVALID)
+            return
+        if self.active_import.state == self.active_import.ERROR:
+            self.set_message(self.active_import.message, theme.INVALID)
+            self.active_import = None
+        elif self.active_import.state == self.active_import.DONE:
+            self.level_id = self.active_import.level_id
+            self.active_import = None
+            self.set_message("Niveau deja disponible.", theme.VALID)
 
     def activate(self, item):
         if self.active_import is not None and item != "back":

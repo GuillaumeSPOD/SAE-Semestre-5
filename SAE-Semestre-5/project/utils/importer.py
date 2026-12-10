@@ -186,4 +186,7 @@ def friendly_message(error):
     traceback.print_exception(type(error), error, error.__traceback__)
     if isinstance(error, ValueError) and str(error):
         return str(error)
+    details = str(error).strip()
+    if details:
+        return f"Erreur d'analyse audio ({type(error).__name__}) : {details}"
     return GENERIC_ERROR
