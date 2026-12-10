@@ -511,6 +511,28 @@ class MultiplayerTests(unittest.IsolatedAsyncioTestCase):
             )
             self.assertEqual(guest.level, custom_level)
             self.assertEqual(guest.audio_path.read_bytes(), custom_bytes)
+
+            room = next(
+                room for room in manager._rooms
+                if room.room_id == welcome["room_code"]
+            )
+            server_audio_path = room.audio_path
+            self.assertTrue(server_audio_path.is_file())
+            await creator.close()
+            for _ in range(50):
+                if len(room._peers) == 1:
+                    break
+                await asyncio.sleep(0.01)
+            self.assertEqual(len(room._peers), 1)
+            self.assertTrue(server_audio_path.is_file())
+
+            await guest.close()
+            for _ in range(50):
+                if not server_audio_path.exists():
+                    break
+                await asyncio.sleep(0.01)
+            self.assertFalse(server_audio_path.exists())
+            self.assertNotIn(room, manager._rooms)
         finally:
             await creator.close()
             await guest.close()

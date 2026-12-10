@@ -438,6 +438,10 @@ class GameRoomManager:
         self._custom_audio_dir = tempfile.TemporaryDirectory(
             prefix="beatforge-custom-"
         )
+        self._custom_room_audio_dirs: dict[
+            str, tempfile.TemporaryDirectory
+        ] = {}
+        self._room_pending_connections: dict[str, int] = {}
         self.available_games = available_games or {}
         self.music_catalog = (
             list(music_catalog)
@@ -510,6 +514,9 @@ class GameRoomManager:
             *(room.close() for room in self._rooms),
             return_exceptions=True,
         )
+        for directory in self._custom_room_audio_dirs.values():
+            directory.cleanup()
+        self._custom_room_audio_dirs.clear()
         self._custom_audio_dir.cleanup()
 
     def metrics_snapshot(self) -> dict[str, int | float]:
@@ -557,6 +564,9 @@ class GameRoomManager:
     async def _handle_connection(
         self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
     ) -> None:
+        room: GameHost | None = None
+        custom_audio_dir: tempfile.TemporaryDirectory | None = None
+        room_reserved = False
         try:
             request = await asyncio.wait_for(read_message(reader), timeout=10)
             if request.get("type") == "LIST_ROOMS":
@@ -593,9 +603,13 @@ class GameRoomManager:
             if request_type == "CREATE_ROOM_CUSTOM":
                 level = request.get("level")
                 validate_level(level)
+                custom_audio_dir = tempfile.TemporaryDirectory(
+                    prefix="room-",
+                    dir=self._custom_audio_dir.name,
+                )
                 audio_path = await _receive_custom_audio(
                     reader,
-                    Path(self._custom_audio_dir.name),
+                    Path(custom_audio_dir.name),
                     level["audio_hash"],
                 )
                 custom_game = (level, audio_path)
@@ -609,7 +623,11 @@ class GameRoomManager:
                     room = self._new_room(song_id)
                     hello = {"type": "HELLO", "name": player_name}
                 elif request_type == "CREATE_ROOM_CUSTOM":
+                    if custom_audio_dir is None:
+                        raise RuntimeError("Repertoire audio temporaire introuvable.")
                     room = self._new_room(custom_game=custom_game)
+                    self._custom_room_audio_dirs[room.room_id] = custom_audio_dir
+                    custom_audio_dir = None
                     hello = {"type": "HELLO", "name": player_name}
                 elif request_type == "JOIN_ROOM":
                     room_code = request.get("room_code")
@@ -650,6 +668,11 @@ class GameRoomManager:
                     if room is None and requested_room_id is None:
                         room = self._new_room()
                     hello = request
+                if room is not None:
+                    self._room_pending_connections[room.room_id] = (
+                        self._room_pending_connections.get(room.room_id, 0) + 1
+                    )
+                    room_reserved = True
             if room is None:
                 await GameHost._send_raw(
                     writer,
@@ -686,6 +709,27 @@ class GameRoomManager:
                 pass
             writer.close()
             await writer.wait_closed()
+        finally:
+            if custom_audio_dir is not None:
+                custom_audio_dir.cleanup()
+            if room_reserved and room is not None:
+                audio_dir_to_cleanup = None
+                async with self._rooms_lock:
+                    pending = self._room_pending_connections[room.room_id] - 1
+                    if pending:
+                        self._room_pending_connections[room.room_id] = pending
+                    else:
+                        self._room_pending_connections.pop(room.room_id, None)
+                        if (
+                            not room._peers
+                            and room.room_id in self._custom_room_audio_dirs
+                        ):
+                            self._rooms.remove(room)
+                            audio_dir_to_cleanup = (
+                                self._custom_room_audio_dirs.pop(room.room_id)
+                            )
+                if audio_dir_to_cleanup is not None:
+                    audio_dir_to_cleanup.cleanup()
 
     def _list_joinable_rooms(self) -> list[dict[str, Any]]:
         rooms = [
