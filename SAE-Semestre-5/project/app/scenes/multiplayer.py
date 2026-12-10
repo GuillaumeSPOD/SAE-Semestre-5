@@ -18,6 +18,9 @@ class MultiplayerSetupScene(Scene):
         self.field = 0
         self.action_index = 0
         self.time = 0.0
+        self.caret = [len(self.state.mp_name), len(self.state.mp_room_code)]
+        self.selection_anchor = [None, None]
+        self.dragging = False
         cx = WIDTH // 2
         self.rects = [
             pygame.Rect(240, 220, 520, 54),
@@ -36,6 +39,10 @@ class MultiplayerSetupScene(Scene):
 
     def on_enter(self):
         self.field = 0
+        self.caret = [
+            min(self.caret[0], len(self.state.mp_name)),
+            min(self.caret[1], len(self.state.mp_room_code)),
+        ]
         pygame.key.start_text_input()
 
     def on_exit(self):
@@ -72,28 +79,104 @@ class MultiplayerSetupScene(Scene):
         self.manager.mp.error = ""
         self.manager.go("main_menu")
 
+    def _value(self, field):
+        return self.state.mp_name if field == 0 else self.state.mp_room_code
+
+    def _set_value(self, field, value):
+        if field == 0:
+            self.state.mp_name = value
+        else:
+            self.state.mp_room_code = value
+
+    def _selection(self, field):
+        anchor = self.selection_anchor[field]
+        caret = self.caret[field]
+        if anchor is None or anchor == caret:
+            return None
+        return min(anchor, caret), max(anchor, caret)
+
+    def _replace_selection(self, field, replacement):
+        value = self._value(field)
+        selection = self._selection(field)
+        start, end = selection or (self.caret[field], self.caret[field])
+        limit = 24 if field == 0 else 6
+        replacement = replacement[:max(0, limit - len(value) + end - start)]
+        updated = value[:start] + replacement + value[end:]
+        self._set_value(field, updated)
+        self.caret[field] = start + len(replacement)
+        self.selection_anchor[field] = None
+
+    def _index_at_position(self, field, x):
+        value = self._value(field)
+        font = theme.get_font(24)
+        local_x = max(0, x - self.rects[field].x - 16)
+        for index in range(len(value)):
+            midpoint = (
+                font.size(value[:index])[0] + font.size(value[:index + 1])[0]
+            ) / 2
+            if local_x < midpoint:
+                return index
+        return len(value)
+
+    def _move_caret(self, field, new_caret, extend=False):
+        if extend:
+            if self.selection_anchor[field] is None:
+                self.selection_anchor[field] = self.caret[field]
+        else:
+            self.selection_anchor[field] = None
+        self.caret[field] = max(0, min(new_caret, len(self._value(field))))
+
     def handle_event(self, event):
         state = self.state
         if event.type == pygame.TEXTINPUT:
-            if self.field == 0:
-                state.mp_name = (state.mp_name + event.text)[:24]
-            else:
+            if self.field == 1:
                 allowed = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
-                code = "".join(
+                text = "".join(
                     character for character in event.text.upper()
                     if character in allowed
                 )
-                state.mp_room_code = (state.mp_room_code + code)[:6]
+            else:
+                text = event.text
+            self._replace_selection(self.field, text)
         elif event.type == pygame.KEYDOWN:
             if event.key == pygame.K_ESCAPE:
                 self.back()
             elif event.key == pygame.K_TAB:
                 self.field = (self.field + 1) % len(self.rects)
-            elif event.key == pygame.K_BACKSPACE:
-                if self.field == 0:
-                    state.mp_name = state.mp_name[:-1]
+            elif event.key == pygame.K_a and event.mod & pygame.KMOD_CTRL:
+                self.selection_anchor[self.field] = 0
+                self.caret[self.field] = len(self._value(self.field))
+            elif event.key in (pygame.K_LEFT, pygame.K_RIGHT):
+                value = self._value(self.field)
+                selection = self._selection(self.field)
+                if event.mod & pygame.KMOD_SHIFT:
+                    step = -1 if event.key == pygame.K_LEFT else 1
+                    self._move_caret(self.field, self.caret[self.field] + step, True)
+                elif selection:
+                    self._move_caret(
+                        self.field,
+                        selection[0] if event.key == pygame.K_LEFT else selection[1],
+                    )
                 else:
-                    state.mp_room_code = state.mp_room_code[:-1]
+                    step = -1 if event.key == pygame.K_LEFT else 1
+                    self._move_caret(self.field, self.caret[self.field] + step)
+            elif event.key in (pygame.K_HOME, pygame.K_END):
+                self._move_caret(
+                    self.field,
+                    0 if event.key == pygame.K_HOME else len(self._value(self.field)),
+                    bool(event.mod & pygame.KMOD_SHIFT),
+                )
+            elif event.key in (pygame.K_BACKSPACE, pygame.K_DELETE):
+                if not self._selection(self.field):
+                    caret = self.caret[self.field]
+                    if event.key == pygame.K_BACKSPACE and caret > 0:
+                        self.selection_anchor[self.field] = caret - 1
+                    elif event.key == pygame.K_DELETE and caret < len(
+                        self._value(self.field)
+                    ):
+                        self.selection_anchor[self.field] = caret + 1
+                if self._selection(self.field):
+                    self._replace_selection(self.field, "")
             elif event.key == pygame.K_UP:
                 self.action_index = (self.action_index - 1) % 4
             elif event.key == pygame.K_DOWN:
@@ -124,6 +207,15 @@ class MultiplayerSetupScene(Scene):
                 for i, rect in enumerate(self.rects):
                     if rect.collidepoint(event.pos):
                         self.field = i
+                        self.caret[i] = self._index_at_position(i, event.pos[0])
+                        self.selection_anchor[i] = self.caret[i]
+                        self.dragging = True
+        elif event.type == pygame.MOUSEMOTION and self.dragging:
+            self.caret[self.field] = self._index_at_position(
+                self.field, event.pos[0]
+            )
+        elif event.type == pygame.MOUSEBUTTONUP and event.button == 1:
+            self.dragging = False
 
     def update(self, dt):
         self.time += dt
@@ -136,10 +228,17 @@ class MultiplayerSetupScene(Scene):
         theme.draw_title(surface, "MULTIJOUEUR", 85, size=56)
         theme.draw_text(
             surface,
-            "Tab : champ suivant | Haut/Bas : action | Entree : valider",
+            "Clique/glisse pour editer | Ctrl+A : tout selectionner | Tab : champ suivant",
             18,
             theme.TEXT_DIM,
             pos=(WIDTH // 2, 160),
+        )
+        theme.draw_text(
+            surface,
+            "Haut/Bas : actions | Entree : valider | Echap : retour",
+            16,
+            theme.TEXT_DIM,
+            pos=(WIDTH // 2, 184),
         )
         values = (
             self.state.mp_name,
@@ -150,12 +249,32 @@ class MultiplayerSetupScene(Scene):
             theme.draw_text(surface, labels[i], 18, theme.TEXT_DIM,
                             anchor="bottomleft", pos=(rect.x, rect.y - 8))
             theme.draw_panel(surface, rect, theme.ACCENT, 1.0 if self.field == i else 0.0)
-            text = values[i]
-            if self.field == i and int(self.time * 2) % 2 == 0:
-                text += "|"
-            theme.draw_text(surface, text, 24, anchor="midleft",
-                            color=theme.TEXT,
-                            pos=(rect.x + 16, rect.centery))
+            font = theme.get_font(24)
+            value = values[i]
+            selection = self._selection(i)
+            start, end = selection or (self.caret[i], self.caret[i])
+            prefix = font.render(value[:start], True, theme.TEXT)
+            selected = font.render(value[start:end], True, theme.TEXT)
+            text_y = rect.centery - prefix.get_height() // 2
+            text_x = rect.x + 16
+            old_clip = surface.get_clip()
+            surface.set_clip(rect)
+            surface.blit(prefix, (text_x, text_y))
+            selected_x = text_x + prefix.get_width()
+            if selection:
+                highlight = pygame.Surface(selected.get_size(), pygame.SRCALPHA)
+                highlight.fill((*theme.ACCENT_BLUE, 120))
+                surface.blit(highlight, (selected_x, text_y))
+            surface.blit(selected, (selected_x, text_y))
+            caret_x = selected_x + selected.get_width()
+            if i == self.field and int(self.time * 2) % 2 == 0:
+                pygame.draw.line(
+                    surface, theme.TEXT,
+                    (caret_x, text_y),
+                    (caret_x, text_y + font.get_height()),
+                    2,
+                )
+            surface.set_clip(old_clip)
         if self.manager.mp.selected_room is not None:
             room = self.manager.mp.selected_room
             owner = (room.get("players") or [room.get("name", "Salon")])[0]
@@ -183,13 +302,21 @@ class MultiplayerConnectingScene(Scene):
     def __init__(self, manager):
         super().__init__(manager)
         self.time = 0.0
+        self.back_button = Button("Retour", WIDTH // 2, HEIGHT // 2 + 105)
 
     def update(self, dt):
         self.time += dt
+        self.back_button.update(dt)
 
     def handle_event(self, event):
         if event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE:
-            self.manager.mp.leave(self.manager)
+            self.back()
+        elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+            if self.back_button.hit(event.pos):
+                self.back()
+
+    def back(self):
+        self.manager.mp.leave(self.manager)
 
     def draw(self, surface):
         dots = "." * (int(self.time * 3) % 4)
@@ -197,6 +324,7 @@ class MultiplayerConnectingScene(Scene):
                         pos=(WIDTH // 2, HEIGHT // 2 - 20))
         theme.draw_text(surface, "Echap pour annuler", 20, theme.TEXT_DIM,
                         pos=(WIDTH // 2, HEIGHT // 2 + 35))
+        self.back_button.draw(surface)
         for i in range(8):
             angle = self.time * 4 + i * math.pi / 4
             x = WIDTH // 2 + math.cos(angle) * 40

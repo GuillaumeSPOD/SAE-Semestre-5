@@ -2,8 +2,6 @@
 
 import argparse
 import os
-import runpy
-from pathlib import Path
 
 
 if __name__ == "__main__":
@@ -15,7 +13,6 @@ if __name__ == "__main__":
         os.environ["GAME_SERVER_HOST"] = args.host
     if args.name:
         os.environ["PLAYER_NAME"] = args.name
-    runpy.run_path(
-        str(Path(__file__).with_name("main.py")),
-        run_name="__main__",
-    )
+    from app.bootstrap import run
+
+    run()

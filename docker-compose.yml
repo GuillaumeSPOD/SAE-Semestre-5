@@ -4,7 +4,7 @@ services:
       context: ./SAE-Semestre-5/project
       dockerfile: app/Dockerfile
     ports:
-      - "10.1.136.50:50000:50000/tcp"
+      - "50000:50000/tcp"
       - "10.1.136.50:8000:8000/tcp"
     environment:
       BEATFORGE_DB_PATH: /data/game.db
@@ -39,6 +39,21 @@ services:
       - /:/host/root:ro,rslave
     ports:
       - "10.1.136.50:9100:9100/tcp"
+    networks: [frontnet]
+    restart: unless-stopped
+
+  cadvisor:
+    image: gcr.io/cadvisor/cadvisor:v0.49.1
+    command:
+      - --docker_only=true
+    ports:
+      - "10.1.136.50:8080:8080/tcp"
+    volumes:
+      - /:/rootfs:ro
+      - /var/run:/var/run:ro
+      - /sys:/sys:ro
+      - /var/lib/docker:/var/lib/docker:ro
+      - /dev/disk:/dev/disk:ro
     networks: [frontnet]
     restart: unless-stopped
 

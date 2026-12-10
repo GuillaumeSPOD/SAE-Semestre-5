@@ -1,3 +1,7 @@
 .venv
 .env
 .env.monitoring
+.build-venv/
+/SAE-Semestre-5/project/build/
+/SAE-Semestre-5/project/dist/
+/SAE-Semestre-5/project/BeatForge.spec

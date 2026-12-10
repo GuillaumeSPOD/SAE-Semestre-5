@@ -94,6 +94,36 @@
       "gridPos": {"h": 8, "w": 24, "x": 0, "y": 26},
       "fieldConfig": {"defaults": {"unit": "s"}, "overrides": []},
       "targets": [{"expr": "probe_duration_seconds", "legendFormat": "{{instance}}", "refId": "A"}]
+    },
+    {
+      "id": 11,
+      "title": "CPU par conteneur (cores)",
+      "type": "timeseries",
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 34},
+      "fieldConfig": {"defaults": {"unit": "cores"}, "overrides": []},
+      "targets": [
+        {
+          "expr": "sum by (name) (rate(container_cpu_usage_seconds_total{name!=\"\"}[5m]))",
+          "legendFormat": "{{name}}",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 12,
+      "title": "Memoire utilisee par conteneur",
+      "type": "timeseries",
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 34},
+      "fieldConfig": {"defaults": {"unit": "bytes"}, "overrides": []},
+      "targets": [
+        {
+          "expr": "sum by (name) (container_memory_working_set_bytes{name!=\"\"})",
+          "legendFormat": "{{name}}",
+          "refId": "A"
+        }
+      ]
     }
   ]
 }
