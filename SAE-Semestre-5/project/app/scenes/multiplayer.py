@@ -5,7 +5,7 @@ import pygame
 from app.scene import Scene
 from app.ui import theme
 from app.ui.theme import WIDTH, HEIGHT
-from app.ui.widgets import Button
+from app.ui.widgets import Button, back_button
 
 ROOMS_VISIBLE = 7
 
@@ -366,6 +366,7 @@ class MultiplayerMusicScene(Scene):
 
     def __init__(self, manager):
         super().__init__(manager)
+        self.b_back = back_button()
         self.scroll_offset = 0
         self.generate_button = Button(
             "Generer un niveau depuis un WAV",
@@ -409,6 +410,10 @@ class MultiplayerMusicScene(Scene):
 
     def handle_event(self, event):
         mp = self.manager.mp
+        if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1 \
+                and self.b_back.hit(event.pos):
+            self.manager.go("mp_setup", "fade")
+            return
         if event.type == pygame.KEYDOWN:
             if event.key == pygame.K_ESCAPE:
                 self.manager.go("mp_setup", "fade")
@@ -518,8 +523,10 @@ class MultiplayerMusicScene(Scene):
                 surface, mp.error, 17, theme.INVALID,
                 pos=(WIDTH // 2, HEIGHT - 45),
             )
+        self.b_back.draw(surface)
 
     def update(self, dt):
+        self.b_back.update(dt)
         self.generate_button.update(
             dt,
             selected=self.manager.mp.music_index
@@ -532,6 +539,7 @@ class MultiplayerRoomsScene(Scene):
 
     def __init__(self, manager):
         super().__init__(manager)
+        self.b_back = back_button()
         self.glow = {}
         self.scroll_offset = 0
 
@@ -558,6 +566,10 @@ class MultiplayerRoomsScene(Scene):
 
     def handle_event(self, event):
         mp = self.manager.mp
+        if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1 \
+                and self.b_back.hit(event.pos):
+            self.manager.go("mp_setup", "fade")
+            return
         if event.type == pygame.KEYDOWN:
             if event.key == pygame.K_ESCAPE:
                 self.manager.go("mp_setup", "fade")
@@ -584,6 +596,7 @@ class MultiplayerRoomsScene(Scene):
                     break
 
     def update(self, dt):
+        self.b_back.update(dt)
         mouse = pygame.mouse.get_pos()
         mp = self.manager.mp
         self.keep_selection_visible()
@@ -664,13 +677,22 @@ class MultiplayerRoomsScene(Scene):
                 theme.INVALID,
                 pos=(WIDTH // 2, HEIGHT - 45),
             )
+        self.b_back.draw(surface)
 
 
 class MultiplayerLobbyScene(Scene):
     pos = (0, 4)
 
+    def __init__(self, manager):
+        super().__init__(manager)
+        self.b_back = back_button("Quitter")
+
     def handle_event(self, event):
         mp = self.manager.mp
+        if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1 \
+                and self.b_back.hit(event.pos):
+            mp.leave(self.manager)
+            return
         if event.type == pygame.KEYDOWN:
             if event.key == pygame.K_ESCAPE:
                 mp.leave(self.manager)
@@ -714,3 +736,7 @@ class MultiplayerLobbyScene(Scene):
             theme.draw_text(surface, "pret" if ready else "en attente", 18,
                             theme.VALID if ready else theme.TEXT_DIM,
                             anchor="midright", pos=(rect.right - 18, rect.centery))
+        self.b_back.draw(surface)
+
+    def update(self, dt):
+        self.b_back.update(dt)

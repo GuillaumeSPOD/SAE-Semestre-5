@@ -14,6 +14,7 @@ class AppState:
 
     def __init__(self):
         self.music_volume = 0.7
+        self.sfx_volume = 0.3
         self.difficulty = 40
         self.lane_keys = ["q", "s", "d", "f"]
         self.reset_key = "r"
@@ -44,7 +45,10 @@ class AppState:
             if (isinstance(volume, (int, float)) and not isinstance(volume, bool)
                     and math.isfinite(volume)):
                 self.music_volume = clamp(float(volume), 0.0, 1.0)
-
+            sfx = data.get("sfx_volume", self.sfx_volume)
+            if (isinstance(sfx, (int, float)) and not isinstance(sfx, bool)
+                and math.isfinite(sfx)):
+                self.sfx_volume = clamp(float(sfx), 0.0, 1.0)
             difficulty = data.get("difficulty", self.difficulty)
             if (isinstance(difficulty, int) and not isinstance(difficulty, bool)
                     and 0 <= difficulty <= 100):
@@ -68,7 +72,7 @@ class AppState:
             )
         except (OSError, json.JSONDecodeError, TypeError, ValueError) as error:
             print(f"[PARAMETRES] Lecture impossible {path}: {error}")
-
+        audio.set_sfx_volume(self.sfx_volume)
         audio.set_volume(self.music_volume)
 
     def save(self):
@@ -78,6 +82,7 @@ class AppState:
             path.write_text(
                 json.dumps({
                     "music_volume": self.music_volume,
+                    "sfx_volume": self.sfx_volume,
                     "difficulty": self.difficulty,
                     "lane_keys": self.lane_keys,
                     "reset_key": self.reset_key,
@@ -92,6 +97,11 @@ class AppState:
     def set_volume(self, value):
         self.music_volume = clamp(float(value), 0.0, 1.0)
         audio.set_volume(self.music_volume)
+        self.save()
+        
+    def set_sfx_volume(self, value):
+        self.sfx_volume = clamp(float(value), 0.0, 1.0)
+        audio.set_sfx_volume(self.sfx_volume)
         self.save()
 
     def set_difficulty(self, value):

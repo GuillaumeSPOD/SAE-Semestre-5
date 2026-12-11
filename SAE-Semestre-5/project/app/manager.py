@@ -1,5 +1,6 @@
 import pygame
 
+from app import audio
 from app.ui import theme
 from app.ui.theme import WIDTH, HEIGHT
 from utils.mathutil import ease_in_out, lerp
@@ -32,6 +33,7 @@ class SceneManager:
         self.current = self.scenes[name]
         self.current_name = name
         self.current.on_enter()
+        audio.play_menu()
 
     def go(self, name, kind=None):
         if self.transition is not None:
@@ -39,6 +41,16 @@ class SceneManager:
             return
         if name == self.current_name:
             return
+        if name in ("gameplay", "results"):
+            audio.stop_menu()
+        else:
+            audio.play_menu()
+        if name == "results":
+            audio.play_sfx("results", loops=-1)
+        else:
+            audio.stop_sfx("results")
+        if name == "main_menu":
+            audio.play_sfx("back")
         target = self.scenes[name]
         if kind is None:
             both_placed = self.current.pos is not None and target.pos is not None

@@ -1,0 +1,10 @@
+hit.wav: note réussie en jeu
+open.wav: ouverture des difficultés d'une musique
+close.wav: fermeture des difficultés
+select.wav: choix d'une difficulté pour lancer le niveau
+click.wav: bouton de navigation des menus
+slider.wav: réglage d'un curseur (volume, difficulté)
+back.wav: retour au menu principal
+finish.wav: fin d'un niveau
+results.wav: boucle sur l'écran des résultats
+menu.wav: musique de fond des menus

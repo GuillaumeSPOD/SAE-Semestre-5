@@ -24,6 +24,7 @@ FPS = 60
 
 
 def build_manager():
+    pygame.mixer.pre_init(buffer=512)
     pygame.init()
     screen = pygame.display.set_mode((WIDTH, HEIGHT))
     pygame.display.set_caption("BeatForge")

@@ -49,7 +49,7 @@ def format_date(played_at):
 def group_by_song(levels):
     """Regroupe les niveaux par musique, dans l'ordre ou ils arrivent.
 
-    Chaque musique contient : song_id, title, levels (ses niveaux tries par
+    Chaque musique contient : song_id, title, artist, levels (ses niveaux tries par
     difficulte), games (total des parties), best_score et best_accuracy
     (sur tous ses niveaux, None si aucune partie).
     """
@@ -58,7 +58,8 @@ def group_by_song(levels):
     for level in levels:
         song = by_id.get(level["song_id"])
         if song is None:
-            song = {"song_id": level["song_id"], "title": level["title"], "levels": []}
+            song = {"song_id": level["song_id"], "title": level["title"],
+                    "artist": level.get("artist"), "levels": []}
             by_id[level["song_id"]] = song
             songs.append(song)
         song["levels"].append(level)
@@ -131,3 +132,9 @@ def format_relative(played_at, today=None):
     if days == 1:
         return "Hier"
     return f"Il y a {days} j"
+
+
+def song_label(title, artist):
+    """Nom d'une musique sur une seule ligne : 'Artiste - Titre', ou juste le titre."""
+    title = title or ""
+    return f"{artist} - {title}" if artist else title

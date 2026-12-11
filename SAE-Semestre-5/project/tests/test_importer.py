@@ -266,5 +266,69 @@ class GeneratedLevelImportTests(unittest.TestCase):
             ])
 
 
+class SongInfoTest(unittest.TestCase):
+    """Titre et artiste saisis dans l'ecran de generation."""
+
+    def setUp(self) -> None:
+        FakeJob.created = []
+        self.tmp = tempfile.TemporaryDirectory()
+        folder = Path(self.tmp.name)
+        patcher = mock.patch.object(pipeline, "SONGS_DIR", folder / "songs")
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.wav = folder / "Mon_Artiste_-_Ma_Musique.wav"
+        self.wav.write_bytes(AUDIO)
+        self.hash = sha256_file(self.wav)
+        self.conn = db.connect(":memory:")
+
+    def tearDown(self) -> None:
+        self.conn.close()
+        self.tmp.cleanup()
+
+    def generate(self, difficulty=3, **info):
+        imp = SongImport(self.conn, self.wav, difficulty, job_factory=FakeJob, **info)
+        if imp.state == SongImport.PENDING:
+            level = make_level(self.hash, difficulty)
+            level["title"] = self.wav.stem   # le generateur met le nom du fichier
+            FakeJob.created[-1].finish(level=level)
+            imp.update()
+        self.assertEqual(imp.state, SongImport.DONE)
+        return repo.get_song_by_hash(self.conn, self.hash)
+
+    def test_typed_title_and_artist_are_saved(self) -> None:
+        song = self.generate(title="  Ma   Musique ", artist="Mon Artiste")
+        self.assertEqual((song["title"], song["artist"]), ("Ma Musique", "Mon Artiste"))
+
+    def test_without_title_the_file_name_is_kept(self) -> None:
+        song = self.generate(title="", artist="")
+        self.assertEqual(song["title"], self.wav.stem)
+        self.assertIsNone(song["artist"])
+
+    def test_info_can_be_changed_when_level_already_exists(self) -> None:
+        self.generate(title="Premier nom")
+        song = self.generate(title="Nouveau nom", artist="Quelqu'un")  # niveau deja en base
+        self.assertEqual(len(FakeJob.created), 1)                      # pas regenere
+        self.assertEqual((song["title"], song["artist"]), ("Nouveau nom", "Quelqu'un"))
+
+    def test_suggestion_from_file_name(self) -> None:
+        self.assertEqual(importer.suggest_song_info(self.conn, self.wav),
+                         ("Ma Musique", "Mon Artiste"))
+        other = self.wav.with_name("les_oiseaux_tombent_du_ciel.wav")
+        other.write_bytes(b"autre contenu")
+        self.assertEqual(importer.suggest_song_info(self.conn, other),
+                         ("les oiseaux tombent du ciel", ""))
+
+    def test_suggestion_reuses_what_is_saved(self) -> None:
+        self.generate(title="Titre choisi", artist="Artiste choisi")
+        self.assertEqual(importer.suggest_song_info(self.conn, self.wav),
+                         ("Titre choisi", "Artiste choisi"))
+
+    def test_clean_text(self) -> None:
+        self.assertIsNone(importer.clean_text("   "))
+        self.assertIsNone(importer.clean_text(None))
+        self.assertEqual(importer.clean_text("  a   b "), "a b")
+        self.assertEqual(len(importer.clean_text("x" * 100)), 60)
+
+
 if __name__ == "__main__":
     unittest.main()

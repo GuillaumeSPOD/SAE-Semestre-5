@@ -22,6 +22,7 @@ def add_song(
     duration_ms: int,
     preview_ms: int = 0,
     bpm: float | None = None,
+    artist: str | None = None,
 ) -> int:
     """Ajoute une musique et renvoie son id.
 
@@ -31,14 +32,25 @@ def add_song(
     with connection:
         connection.execute(
             """
-            INSERT INTO songs (hash, title, filename, duration_ms, preview_ms, bpm)
-            VALUES (?, ?, ?, ?, ?, ?)
+            INSERT INTO songs (hash, title, artist, filename, duration_ms, preview_ms, bpm)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT (hash) DO NOTHING
             """,
-            (hash, title, filename, duration_ms, preview_ms, bpm),
+            (hash, title, artist, filename, duration_ms, preview_ms, bpm),
         )
     row = connection.execute("SELECT id FROM songs WHERE hash = ?", (hash,)).fetchone()
     return row["id"]
+
+
+def update_song_info(
+    connection: sqlite3.Connection, hash: str, title: str, artist: str | None
+) -> None:
+    """Change le titre et l'artiste d'une musique (saisis par le joueur)."""
+    with connection:
+        connection.execute(
+            "UPDATE songs SET title = ?, artist = ? WHERE hash = ?",
+            (title, artist, hash),
+        )
 
 
 def get_song_by_hash(connection: sqlite3.Connection, hash: str) -> dict | None:
@@ -94,7 +106,7 @@ def get_level(connection: sqlite3.Connection, level_id: int) -> dict | None:
         """
         SELECT l.id, l.song_id, l.difficulty, l.generator_version,
                l.format_version, l.notes_json,
-               s.hash, s.title, s.duration_ms, s.preview_ms, s.bpm
+               s.hash, s.title, s.artist, s.duration_ms, s.preview_ms, s.bpm
         FROM levels AS l
         JOIN songs AS s ON s.id = l.song_id
         WHERE l.id = ?
@@ -110,6 +122,7 @@ def get_level(connection: sqlite3.Connection, level_id: int) -> dict | None:
         "generator_version": row["generator_version"],
         "audio_hash": row["hash"],
         "title": row["title"],
+        "artist": row["artist"],
         "duration_ms": row["duration_ms"],
         "preview_ms": row["preview_ms"],
         "bpm": row["bpm"],
@@ -283,6 +296,7 @@ def level_summaries(connection: sqlite3.Connection) -> list[dict]:
         SELECT l.id                AS level_id,
                l.song_id,
                s.title,
+               s.artist,
                l.difficulty,
                l.generator_version,
                COUNT(sc.id)        AS games,

@@ -153,7 +153,10 @@ class ResultsScene(Scene):
         mp = self.manager.mp
         level = self.state.current_level or {}
         theme.draw_title(surface, "NIVEAU TERMINE", 70, size=56)
-        theme.draw_text(surface, str(level.get("name", "")), 22, theme.TEXT_DIM,
+        from utils.stats import song_label
+
+        theme.draw_text(surface, song_label(level.get("name"), level.get("artist")), 22,
+                        theme.TEXT_DIM,
                         pos=(WIDTH // 2, 128))
 
         if mp.active:
