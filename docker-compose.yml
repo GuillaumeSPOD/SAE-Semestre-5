@@ -21,7 +21,7 @@ services:
       GAME_ROOM_NAME: ${GAME_ROOM_NAME:-BeatForge}
       PYTHONUNBUFFERED: "1"
     volumes:
-      - ./SAE-Semestre-5/project/game.db:/data/game.db:ro
+      - ./SAE-Semestre-5/project/game.db:/data/game.db
       - ./SAE-Semestre-5/project/songs:/data/songs:ro
     networks: [frontnet]
     restart: unless-stopped
