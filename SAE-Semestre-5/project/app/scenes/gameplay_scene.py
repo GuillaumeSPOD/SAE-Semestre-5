@@ -20,6 +20,8 @@ PERFECT_VISIBLE_MS = 200
 AUDIO_MISTAKE_MS = 100
 END_LEVEL_DELAY = 3.0
 RESET_HOLD_TIME = 2.0
+LONG_MIN_MS = 200
+RELEASE_WINDOW_MS = 150.0
 
 
 def prepare_notes(data):
@@ -34,6 +36,9 @@ def prepare_notes(data):
             "missed": False,
             "perfect": False,
             "perfect_until": 0,
+            "long": float(raw.get("duration_ms", 0)) >= LONG_MIN_MS,
+            "holding": False,
+            "hold_failed": False,
         })
     prepared.sort(key=lambda note: note["time_ms"])
     return prepared
@@ -156,7 +161,7 @@ class GameplayScene(Scene):
                 return
             note["judged"] = True
             note["missed"] = True
-            self.score.miss += 1
+            self.score.miss += 2 if note["long"] else 1
         self.score.combo = 0
         self.show_judgement(text)
         self.fx.miss(note["lane"] if note is not None else None)
@@ -179,6 +184,7 @@ class GameplayScene(Scene):
             return
 
         note["judged"] = True
+        note["holding"] = note["long"]
         score.hits += 1
         audio.play_sfx("hit")
         score.combo += 1
@@ -239,6 +245,11 @@ class GameplayScene(Scene):
     # ---- boucle ----
 
     def handle_event(self, event):
+        if event.type == pygame.KEYUP:
+            for lane in range(4):
+                if event.key == self.state.lane_key_code(lane):
+                    self.handle_lane_release(lane)
+            return
         if event.type != pygame.KEYDOWN:
             return
         mp = self.manager.mp
@@ -271,6 +282,7 @@ class GameplayScene(Scene):
 
         self.update_audio_mistake()
         self.update_missed_notes()
+        self.update_holds()
 
         reset_happened = False
         if not mp.active:
@@ -336,7 +348,8 @@ class GameplayScene(Scene):
         track.draw_roads(frame, self.state.lane_keys, self.state.show_key_below_row,
                          self.fx.lane_glow, self._held_lanes(), pulse, scroll=scroll)
         self.fx.draw_lane_feedback(frame)
-
+        for note in self.notes:
+            track.draw_hold(frame, note, song_time, self.note_travel_ms)
         # Notes
         for note in self.notes:
             progress = 1.0 - (note["time_ms"] - song_time) / self.note_travel_ms
@@ -559,3 +572,34 @@ class GameplayScene(Scene):
             pygame.draw.rect(surface, PERFECT, (x, y, fill, height), border_radius=6)
         theme.draw_text(surface, "Recommencer...", 16, TEXT, bold=True,
                         anchor="bottomleft", pos=(x, y - 6))
+                        
+    def finish_hold(self, note, success, text):
+        note["holding"] = False
+        score = self.score
+        if success:
+            score.hits += 1
+            score.holds += 1
+            score.combo += 1
+            score.max_combo = max(score.max_combo, score.combo)
+            audio.play_sfx("hit")
+            self.fx.hit(note["lane"], False)
+        else:
+            note["hold_failed"] = True
+            score.miss += 1
+            score.combo = 0
+            self.fx.miss(note["lane"])
+        self.show_judgement(text)
+
+    def handle_lane_release(self, lane):
+        for note in self.notes:
+            if note["holding"] and note["lane"] == lane:
+                difference = self.song_time() - note["time_ms"] - note["duration_ms"]
+                success = abs(difference) <= RELEASE_WINDOW_MS
+                self.finish_hold(note, success, "HIT" if success else "TROP TOT")
+
+    def update_holds(self):
+        current = self.song_time()
+        for note in self.notes:
+            end = note["time_ms"] + note["duration_ms"]
+            if note["holding"] and current > end + RELEASE_WINDOW_MS:
+                self.finish_hold(note, False, "TROP TARD")

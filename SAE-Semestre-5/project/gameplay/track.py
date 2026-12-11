@@ -461,3 +461,37 @@ def draw_note(surface, note, progress, now):
     pygame.draw.polygon(surface, theme.mix(color, NOTE_BORDER_COLOR, 0.65), polygon, 2)
     # arete avant tres lumineuse
     pygame.draw.line(surface, (255, 255, 255), fl, fr, 2)
+
+
+def _progress_y(p):
+    return note_y(p) if p <= 1.0 else HIT_LINE_Y + (p - 1.0) * 260
+
+
+def draw_hold(surface, note, song_time, travel_ms):
+    if not note["long"]:
+        return
+    failed = note["missed"] or note["hold_failed"]
+    if note["judged"] and not note["holding"] and not failed:
+        return
+    head = 1.0 - (note["time_ms"] - song_time) / travel_ms
+    tail = head - note["duration_ms"] / travel_ms
+    if note["holding"]:
+        head = min(head, 1.0)
+    if head <= 0 or tail > 1.15:
+        return
+    y_head = _progress_y(head)
+    y_tail = _progress_y(max(tail, 0.0))
+    if y_head <= y_tail:
+        return
+    lane = note["lane"]
+    color = MISSED_NOTE_COLOR if failed else LANE_COLORS[lane]
+    x_head, x_tail = lane_x(lane, y_head), lane_x(lane, y_tail)
+    w_head = get_road_width(y_head) / NB_LANES * 0.22
+    w_tail = get_road_width(y_tail) / NB_LANES * 0.22
+    polygon = [(x_tail - w_tail, y_tail), (x_tail + w_tail, y_tail),
+               (x_head + w_head, y_head), (x_head - w_head, y_head)]
+    pygame.draw.polygon(surface, theme.scale_color(color, 0.6), polygon)
+    pygame.draw.polygon(surface, theme.mix(color, (255, 255, 255), 0.5), polygon, 2)
+    if tail >= 0:
+        pygame.draw.line(surface, (255, 255, 255), (x_tail - w_tail * 1.8, y_tail),
+                         (x_tail + w_tail * 1.8, y_tail), 5)

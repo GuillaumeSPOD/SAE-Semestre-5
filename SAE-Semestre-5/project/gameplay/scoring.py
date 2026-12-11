@@ -1,3 +1,6 @@
+HOLD_BONUS = 10
+
+
 class Score:
     """Score du joueur. Sera remplace par le systeme a rangs en phase 3."""
 
@@ -10,9 +13,10 @@ class Score:
         self.miss = 0
         self.combo = 0
         self.max_combo = 0
+        self.holds = 0
 
     def value(self):
-        return self.hits * self.max_combo + self.perfect
+        return self.hits * self.max_combo + self.perfect + self.holds * HOLD_BONUS
 
     def accuracy(self):
         judged = self.hits + self.miss
