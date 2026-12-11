@@ -129,3 +129,8 @@ class Slider:
         surface.blit(glow, (cx - glow.get_width() // 2, cy - glow.get_height() // 2))
         pygame.draw.circle(surface, self.color, (cx, cy), knob_r)
         pygame.draw.circle(surface, theme.TEXT, (cx, cy), knob_r - 3)
+
+
+def back_button(label="Retour"):
+    """Bouton retour, au meme endroit sur tous les ecrans : en haut a gauche."""
+    return Button(label, 95, 18, width=150, height=42)
