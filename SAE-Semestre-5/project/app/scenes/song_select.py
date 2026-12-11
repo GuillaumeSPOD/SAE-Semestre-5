@@ -214,6 +214,8 @@ class SongSelectScene(Scene):
                             pos=(rect.x + 18, rect.y + 7))
             count = len(song["levels"])
             info = f"{count} niveau" + ("x" if count > 1 else "")
+            if song.get("artist"):
+                info = f"{song['artist']}  -  {info}"
             color = theme.TEXT_DIM
             if not song["audio_supported"]:
                 info += " - WAV indisponible"

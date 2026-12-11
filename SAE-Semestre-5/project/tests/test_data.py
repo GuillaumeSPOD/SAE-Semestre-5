@@ -99,5 +99,55 @@ class DataTest(unittest.TestCase):
         self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM scores").fetchone()[0], 0)
 
 
+class ArtistMigrationTest(unittest.TestCase):
+    """Version 2 de la base : colonne 'artist' dans la table songs."""
+
+    def test_old_database_is_migrated_without_losing_songs(self) -> None:
+        import os
+        import tempfile
+
+        handle, path = tempfile.mkstemp(suffix=".db")
+        os.close(handle)
+        self.addCleanup(os.remove, path)
+        # On fabrique une base "version 1", comme celle des joueurs avant la mise a jour.
+        old = sqlite3.connect(path)
+        old.executescript("""
+            CREATE TABLE songs (
+                id INTEGER PRIMARY KEY, hash TEXT NOT NULL UNIQUE, title TEXT NOT NULL,
+                filename TEXT NOT NULL, duration_ms INTEGER NOT NULL,
+                preview_ms INTEGER NOT NULL DEFAULT 0, bpm REAL
+            );
+            PRAGMA user_version = 1;
+        """)
+        old.execute("INSERT INTO songs (hash, title, filename, duration_ms) VALUES (?, ?, ?, ?)",
+                    (HASH_A, "ancien_titre", "a.wav", 1000))
+        old.commit()
+        old.close()
+
+        conn = db.connect(path)
+        self.addCleanup(conn.close)
+        self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], db.SCHEMA_VERSION)
+        song = repo.get_song_by_hash(conn, HASH_A)
+        self.assertEqual(song["title"], "ancien_titre")   # rien n'est perdu
+        self.assertIsNone(song["artist"])                 # nouvelle colonne, vide
+
+    def test_add_and_update_song_info(self) -> None:
+        conn = db.connect(":memory:")
+        self.addCleanup(conn.close)
+        repo.add_song(conn, HASH_A, "titre", "a.wav", 1000, artist="Artiste")
+        self.assertEqual(repo.get_song_by_hash(conn, HASH_A)["artist"], "Artiste")
+        repo.update_song_info(conn, HASH_A, "Nouveau titre", None)
+        song = repo.get_song_by_hash(conn, HASH_A)
+        self.assertEqual((song["title"], song["artist"]), ("Nouveau titre", None))
+
+    def test_level_carries_the_artist(self) -> None:
+        conn = db.connect(":memory:")
+        self.addCleanup(conn.close)
+        song_id = repo.add_song(conn, HASH_A, "Titre", "a.wav", 215000, artist="Artiste")
+        level_id = repo.add_level(conn, song_id, make_level())
+        self.assertEqual(repo.get_level(conn, level_id)["artist"], "Artiste")
+        self.assertEqual(repo.level_summaries(conn)[0]["artist"], "Artiste")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -444,6 +444,8 @@ class StatsScene(Scene):
         count = len(song["levels"])
         info = (f"{count} niveau{'x' if count > 1 else ''} - "
                 f"{song['games']} partie{plural(song['games'])}")
+        if song.get("artist"):
+            info = f"{shorten(song['artist'], 24)}  -  {info}"
         theme.draw_text(surface, info, 16, theme.TEXT_DIM, anchor="topleft",
                         pos=(rect.x + 18, rect.y + 36))
         if song["best_score"] is not None:

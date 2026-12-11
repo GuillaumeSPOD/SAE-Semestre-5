@@ -7,7 +7,7 @@ from app import audio
 from app.scene import Scene
 from app.ui import theme
 from app.ui.theme import WIDTH, HEIGHT
-from app.ui.widgets import Button, Slider
+from app.ui.widgets import Button, Slider, TextField
 
 
 class GenerateScene(Scene):
@@ -24,8 +24,13 @@ class GenerateScene(Scene):
         self.index = 0
         self.return_scene = "main_menu"
         self.multiplayer_creation = False
-        self.b_choose = Button("1. Choisir un WAV", cx, 225, width=400)
-        self.slider = Slider((cx - 250, 395, 500, 14), 0, 100, self.state.difficulty)
+        self.b_choose = Button("1. Choisir un WAV", cx, 205, width=400)
+        # Titre et artiste : pre-remplis a partir du fichier, modifiables par le joueur
+        self.f_title = TextField((cx - 250, 268, 500, 36), "Titre",
+                                 placeholder="Nom de la musique")
+        self.f_artist = TextField((cx - 250, 312, 500, 36), "Artiste",
+                                  placeholder="Facultatif", color=theme.ACCENT_BLUE)
+        self.slider = Slider((cx - 250, 403, 500, 14), 0, 100, self.state.difficulty)
         self.b_generate = Button(
             "2. Generer le niveau", cx, 465, width=400,
             color=theme.ACCENT_BLUE,
@@ -38,6 +43,7 @@ class GenerateScene(Scene):
     def on_enter(self):
         self.slider.value = self.state.difficulty
         self.index = 0
+        pygame.key.start_text_input()   # pour pouvoir taper le titre et l'artiste
 
     def open_for(self, return_scene, *, multiplayer_creation=False):
         self.return_scene = return_scene
@@ -48,6 +54,8 @@ class GenerateScene(Scene):
         self.message = ""
         self.message_color = theme.TEXT_DIM
         self.index = 0
+        self.f_title.set_value("")
+        self.f_artist.set_value("")
         self.b_play.label = (
             "Creer le salon avec ce niveau"
             if multiplayer_creation
@@ -56,13 +64,32 @@ class GenerateScene(Scene):
 
     def on_exit(self):
         self.slider.dragging = False
+        pygame.key.stop_text_input()
 
     def items(self):
-        items = ["choose", "slider", "generate"]
+        items = ["choose", "title", "artist", "slider", "generate"]
         if self.level_id is not None:
             items.append("play")
         items.append("back")
         return items
+
+    def active_field(self):
+        """Le champ de saisie selectionne, ou None."""
+        selected = self.items()[min(self.index, len(self.items()) - 1)]
+        field = {"title": self.f_title, "artist": self.f_artist}.get(selected)
+        return field if field is not None and field.enabled else None
+
+    def fill_song_info(self, path):
+        """Pre-remplit le titre et l'artiste pour le fichier choisi."""
+        try:
+            from utils.importer import suggest_song_info
+
+            title, artist = suggest_song_info(self.state.db(), path)
+        except (ImportError, OSError, sqlite3.Error) as error:
+            print(f"[IMPORT] {error}")
+            title, artist = Path(path).stem, ""
+        self.f_title.set_value(title)
+        self.f_artist.set_value(artist)
 
     def set_message(self, text, color=theme.TEXT_DIM):
         self.message = text
@@ -94,7 +121,8 @@ class GenerateScene(Scene):
         if path:
             self.audio_path = path
             self.level_id = None
-            self.set_message("")
+            self.fill_song_info(path)
+            self.set_message("Verifie le titre et l'artiste, puis choisis la difficulte.")
 
     def start_generation(self):
         if self.audio_path is None:
@@ -105,7 +133,8 @@ class GenerateScene(Scene):
 
             self.state.set_difficulty(self.slider.value)
             self.active_import = SongImport(
-                self.state.db(), self.audio_path, self.state.difficulty
+                self.state.db(), self.audio_path, self.state.difficulty,
+                title=self.f_title.value, artist=self.f_artist.value,
             )
             self.level_id = None
             self.set_message(self.active_import.message)
@@ -196,13 +225,24 @@ class GenerateScene(Scene):
             audio.play_sfx("slider")
         if not busy and self.slider.handle_event(event):
             self.state.set_difficulty(self.slider.value)
-            self.index = 1
+            self.index = self.items().index("slider")
             return
+
+        # Un champ de saisie selectionne recoit le texte tape et les fleches.
+        field = self.active_field()
+        if field is not None and not busy:
+            if event.type == pygame.KEYDOWN and event.key == pygame.K_RETURN:
+                self.index = (self.index + 1) % len(self.items())   # champ suivant
+                return
+            if field.handle_event(event):
+                return
 
         if event.type == pygame.KEYDOWN:
             items = self.items()
             if event.key == pygame.K_ESCAPE:
                 self.activate("back")
+            elif event.key == pygame.K_TAB:
+                self.index = (self.index + 1) % len(items)
             elif event.key == pygame.K_UP:
                 self.index = (self.index - 1) % len(items)
             elif event.key == pygame.K_DOWN:
@@ -218,6 +258,11 @@ class GenerateScene(Scene):
                 self.activate(items[min(self.index, len(items) - 1)])
 
         elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+            for name, text_field in (("title", self.f_title), ("artist", self.f_artist)):
+                if text_field.enabled and not busy and text_field.rect.collidepoint(event.pos):
+                    self.index = self.items().index(name)
+                    text_field.click(event.pos)
+                    return
             buttons = {
                 "choose": self.b_choose, "generate": self.b_generate,
                 "play": self.b_play, "back": self.b_back,
@@ -241,6 +286,10 @@ class GenerateScene(Scene):
         self.b_generate.update(dt, selected == "generate")
         self.b_play.update(dt, selected == "play")
         self.b_back.update(dt, selected == "back")
+        # On ne peut nommer la musique qu'une fois le fichier choisi.
+        for name, text_field in (("title", self.f_title), ("artist", self.f_artist)):
+            text_field.enabled = self.audio_path is not None and not busy
+            text_field.update(dt, selected == name)
 
         if self.active_import is not None:
             try:
@@ -260,20 +309,23 @@ class GenerateScene(Scene):
     def draw(self, surface):
         cx = WIDTH // 2
         theme.draw_title(surface, "GENERER UN NIVEAU", 85, size=52)
-        theme.draw_text(surface, "Choisis un WAV et une difficulte de 0 a 100",
-                        20, theme.TEXT_DIM, pos=(cx, 160))
+        theme.draw_text(surface, "Choisis un WAV, nomme-le, puis choisis une difficulte de 0 a 100",
+                        20, theme.TEXT_DIM, pos=(cx, 148))
 
         name = Path(self.audio_path).name if self.audio_path else "Aucun fichier"
         theme.draw_text(surface, name, 20,
                         theme.TEXT if self.audio_path else theme.TEXT_DIM,
-                        pos=(cx, 205))
+                        pos=(cx, 185))
         self.b_choose.draw(surface)
+        selected = self.items()[min(self.index, len(self.items()) - 1)]
+        self.f_title.draw(surface, selected == "title")
+        self.f_artist.draw(surface, selected == "artist")
 
         theme.draw_text(surface, f"Difficulte : {self.slider.value}", 30,
-                        theme.WARNING, bold=True, pos=(cx, 360), shadow=True)
+                        theme.WARNING, bold=True, pos=(cx, 372), shadow=True)
         self.slider.draw(surface)
         theme.draw_text(surface, "Gauche/Droite : 1 | Maj + Gauche/Droite : 10",
-                        16, theme.TEXT_DIM, pos=(cx, 425))
+                        16, theme.TEXT_DIM, pos=(cx, 433))
 
         self.b_generate.draw(surface)
         if self.level_id is not None:

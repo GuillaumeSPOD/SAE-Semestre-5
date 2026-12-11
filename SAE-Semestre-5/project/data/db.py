@@ -9,9 +9,10 @@ DEFAULT_DB_PATH = Path(__file__).resolve().parent.parent / "game.db"
 # Version du schema attendue par le code.
 # Pour faire evoluer la base : incrementer SCHEMA_VERSION et ajouter
 # une entree dans MIGRATIONS (version cible -> script SQL).
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 MIGRATIONS: dict[int, str] = {
-    # 2: "ALTER TABLE songs ADD COLUMN artist TEXT;",
+    # Version 2 : le joueur peut indiquer l'artiste d'une musique.
+    2: "ALTER TABLE songs ADD COLUMN artist TEXT;",
 }
 
 

@@ -134,3 +134,156 @@ class Slider:
 def back_button(label="Retour"):
     """Bouton retour, au meme endroit sur tous les ecrans : en haut a gauche."""
     return Button(label, 95, 18, width=150, height=42)
+
+
+class TextField:
+    """Champ de saisie d'une ligne, reutilisable sur n'importe quel ecran.
+
+    - le texte tape arrive par les evenements TEXTINPUT : l'ecran doit appeler
+      pygame.key.start_text_input() a son ouverture ;
+    - clic : place le curseur ; Ctrl+A : tout selectionner ;
+    - Gauche/Droite, Debut/Fin (avec Maj : selectionner), Retour arriere, Suppr.
+    """
+
+    FONT_SIZE = 20
+
+    def __init__(self, rect, label, placeholder="", max_length=60, color=theme.ACCENT):
+        self.rect = pygame.Rect(rect)
+        self.label = label              # nom du champ, ecrit a gauche ("Titre")
+        self.placeholder = placeholder  # texte gris quand le champ est vide
+        self.max_length = max_length
+        self.color = color
+        self.value = ""
+        self.caret = 0                  # position du curseur (en caracteres)
+        self.anchor = None              # autre bout de la selection
+        self.enabled = True
+        self.glow = 0.0
+        self.blink = 0.0
+        self._offset = 0                # decalage si le texte depasse du champ
+
+    # ---- contenu ----
+
+    def set_value(self, text):
+        self.value = (text or "")[: self.max_length]
+        self.caret = len(self.value)
+        self.anchor = None
+
+    def selection(self):
+        if self.anchor is None or self.anchor == self.caret:
+            return None
+        return min(self.anchor, self.caret), max(self.anchor, self.caret)
+
+    def _replace(self, text):
+        """Remplace la selection (ou insere au curseur) par text."""
+        start, end = self.selection() or (self.caret, self.caret)
+        room = self.max_length - (len(self.value) - (end - start))
+        text = text[: max(0, room)]
+        self.value = self.value[:start] + text + self.value[end:]
+        self.caret = start + len(text)
+        self.anchor = None
+
+    def _move(self, position, extend):
+        if extend:
+            if self.anchor is None:
+                self.anchor = self.caret
+        else:
+            self.anchor = None
+        self.caret = max(0, min(position, len(self.value)))
+
+    # ---- evenements ----
+
+    def handle_event(self, event):
+        """A appeler quand le champ est actif. Renvoie True si l'evenement a servi."""
+        if not self.enabled:
+            return False
+        if event.type == pygame.TEXTINPUT:
+            self._replace(event.text)
+        elif event.type == pygame.KEYDOWN:
+            shift = bool(event.mod & pygame.KMOD_SHIFT)
+            key = event.key
+            if key == pygame.K_a and event.mod & pygame.KMOD_CTRL:
+                self.anchor, self.caret = 0, len(self.value)
+            elif key in (pygame.K_LEFT, pygame.K_RIGHT):
+                selection = self.selection()
+                if selection and not shift:
+                    self._move(selection[0] if key == pygame.K_LEFT else selection[1], False)
+                else:
+                    self._move(self.caret + (-1 if key == pygame.K_LEFT else 1), shift)
+            elif key in (pygame.K_HOME, pygame.K_END):
+                self._move(0 if key == pygame.K_HOME else len(self.value), shift)
+            elif key == pygame.K_BACKSPACE:
+                if not self.selection() and self.caret > 0:
+                    self.anchor = self.caret - 1
+                self._replace("")
+            elif key == pygame.K_DELETE:
+                if not self.selection() and self.caret < len(self.value):
+                    self.anchor = self.caret + 1
+                self._replace("")
+            else:
+                return False
+        else:
+            return False
+        self.blink = 0.0
+        return True
+
+    def text_left(self):
+        """Abscisse ou commence le texte saisi (apres le nom du champ)."""
+        label_width = theme.get_font(16, True).size(self.label)[0]
+        return self.rect.x + 16 + label_width + 14
+
+    def click(self, pos):
+        """Place le curseur a l'endroit du clic."""
+        font = theme.get_font(self.FONT_SIZE)
+        local = pos[0] - self.text_left() + self._offset
+        best, best_gap = 0, None
+        for i in range(len(self.value) + 1):
+            gap = abs(font.size(self.value[:i])[0] - local)
+            if best_gap is None or gap < best_gap:
+                best, best_gap = i, gap
+        self.anchor = None
+        self.caret = best
+        self.blink = 0.0
+
+    # ---- animation et rendu ----
+
+    def update(self, dt, active=False):
+        hovered = self.enabled and self.rect.collidepoint(pygame.mouse.get_pos())
+        target = 1.0 if active else (0.45 if hovered else 0.0)
+        self.glow += (target - self.glow) * min(1.0, dt * 12.0)
+        self.blink += dt
+
+    def draw(self, surface, active=False):
+        active = active and self.enabled
+        theme.draw_panel(surface, self.rect, self.color if self.enabled else (90, 80, 110),
+                         self.glow)
+        label_color = theme.TEXT if active else theme.TEXT_DIM
+        theme.draw_text(surface, self.label, 16, label_color, bold=True,
+                        anchor="midleft", pos=(self.rect.x + 16, self.rect.centery))
+
+        left = self.text_left()
+        area = pygame.Rect(left, self.rect.y + 4, self.rect.right - 14 - left, self.rect.h - 8)
+        font = theme.get_font(self.FONT_SIZE)
+        caret_x = font.size(self.value[: self.caret])[0]
+        # le texte defile vers la gauche si le curseur sort du champ
+        self._offset = max(0, caret_x - area.w + 4)
+
+        previous_clip = surface.get_clip()
+        surface.set_clip(area.clip(previous_clip))
+        if not self.value:
+            theme.draw_text(surface, self.placeholder, self.FONT_SIZE, (120, 110, 150),
+                            anchor="midleft", pos=(left, self.rect.centery))
+        else:
+            selection = self.selection() if active else None
+            if selection:
+                x1 = left - self._offset + font.size(self.value[: selection[0]])[0]
+                x2 = left - self._offset + font.size(self.value[: selection[1]])[0]
+                band = pygame.Surface((max(1, x2 - x1), area.h - 6), pygame.SRCALPHA)
+                band.fill((*theme.ACCENT_BLUE, 90))
+                surface.blit(band, (x1, area.y + 3))
+            text_color = theme.TEXT if self.enabled else theme.TEXT_DIM
+            theme.draw_text(surface, self.value, self.FONT_SIZE, text_color,
+                            anchor="midleft", pos=(left - self._offset, self.rect.centery))
+        if active and self.blink % 1.0 < 0.55:
+            x = left - self._offset + caret_x
+            pygame.draw.line(surface, theme.TEXT, (x, area.y + 5), (x, area.bottom - 5), 2)
+        surface.set_clip(previous_clip)

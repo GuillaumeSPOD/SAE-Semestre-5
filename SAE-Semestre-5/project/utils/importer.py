@@ -6,7 +6,7 @@ enregistrement en base (pipeline.store_level).
 
 Utilisation depuis un ecran :
 
-    importation = SongImport(connection, chemin, difficulte)
+    importation = SongImport(connection, chemin, difficulte, title="Titre", artist="Artiste")
     # a chaque frame :
     etat = importation.update()
     if etat == SongImport.PENDING:
@@ -55,10 +55,15 @@ class SongImport:
     DONE = "termine"
     ERROR = "erreur"
 
-    def __init__(self, connection, path, difficulty, job_factory=None):
+    def __init__(self, connection, path, difficulty, job_factory=None,
+                 title=None, artist=None):
         # job_factory permet aux tests de remplacer le vrai generateur
         # (par defaut : LevelJob).
+        # title / artist : saisis par le joueur (facultatifs). Sans titre,
+        # la musique garde le nom du fichier.
         self.connection = connection
+        self.title = clean_text(title)
+        self.artist = clean_text(artist)
         self.path = Path(path)
         self.difficulty = difficulty
         self.state = self.PENDING
@@ -99,6 +104,7 @@ class SongImport:
             self.from_cache = True
             self.state = self.DONE
             self.message = "Niveau deja disponible."
+            self._save_song_info()
             return
 
         # 5. Sinon, lancer la generation en arriere-plan
@@ -122,13 +128,59 @@ class SongImport:
             self._fail("Impossible d'enregistrer le niveau.")
             return self.state
 
+        self._save_song_info()
         self.state = self.DONE
         self.message = "Niveau genere."
         return self.state
 
+    def _save_song_info(self):
+        """Enregistre le titre et l'artiste saisis par le joueur, s'il y en a."""
+        if self.title is None and self.artist is None:
+            return
+        try:
+            song = repo.get_song_by_hash(self.connection, self.audio_hash)
+            if song is None:
+                return
+            repo.update_song_info(
+                self.connection, self.audio_hash, self.title or song["title"], self.artist
+            )
+        except sqlite3.Error as error:
+            # Le niveau est bien enregistre : seul le nom n'a pas pu etre change.
+            print(f"[IMPORT] {error}")
+
     def _fail(self, message):
         self.state = self.ERROR
         self.message = message
+
+
+def clean_text(text, limit=60):
+    """Nettoie un texte saisi : espaces en trop enleves, None si vide."""
+    if text is None:
+        return None
+    text = " ".join(str(text).split())[:limit]
+    return text or None
+
+
+def suggest_song_info(connection, path):
+    """Titre et artiste a proposer dans l'ecran de generation, pour ce fichier.
+
+    Si la musique est deja connue (meme empreinte), on reprend ce qui est en
+    base. Sinon, on devine a partir du nom du fichier :
+      'les_oiseaux_tombent_du_ciel.wav'  -> ('les oiseaux tombent du ciel', '')
+      'Mylene_Farmer_-_Desenchantee.wav' -> ('Desenchantee', 'Mylene Farmer')
+    """
+    path = Path(path)
+    try:
+        song = repo.get_song_by_hash(connection, sha256_file(path))
+    except (OSError, sqlite3.Error):
+        song = None
+    if song is not None:
+        return song["title"], song["artist"] or ""
+    name = path.stem.replace("_", " ")
+    artist = ""
+    if " - " in name:   # forme courante : "Artiste - Titre"
+        artist, name = name.split(" - ", 1)
+    return clean_text(name) or path.stem, clean_text(artist) or ""
 
 
 def load_generated_level(connection, level_id):
@@ -149,6 +201,7 @@ def load_generated_level(connection, level_id):
     return {
         "level_id": level_id,
         "name": stored_level["title"],
+        "artist": stored_level.get("artist"),
         "audio_path": audio_path,
         "data": {
             "average_bpm": stored_level["bpm"] or 120.0,
