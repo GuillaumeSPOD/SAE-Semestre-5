@@ -99,8 +99,30 @@ class DataTest(unittest.TestCase):
         self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM scores").fetchone()[0], 0)
 
 
+# Schema de la toute premiere version de la base (version 1), pour tester les migrations.
+V1_SCHEMA = """
+    CREATE TABLE songs (
+        id INTEGER PRIMARY KEY, hash TEXT NOT NULL UNIQUE, title TEXT NOT NULL,
+        filename TEXT NOT NULL, duration_ms INTEGER NOT NULL,
+        preview_ms INTEGER NOT NULL DEFAULT 0, bpm REAL
+    );
+    CREATE TABLE levels (
+        id INTEGER PRIMARY KEY, song_id INTEGER NOT NULL REFERENCES songs (id),
+        difficulty INTEGER NOT NULL, generator_version INTEGER NOT NULL,
+        format_version INTEGER NOT NULL, notes_json TEXT NOT NULL
+    );
+    CREATE TABLE scores (
+        id INTEGER PRIMARY KEY, level_id INTEGER NOT NULL REFERENCES levels (id),
+        score INTEGER NOT NULL, accuracy REAL NOT NULL, max_combo INTEGER NOT NULL,
+        played_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+        mode TEXT NOT NULL
+    );
+    PRAGMA user_version = 1;
+"""
+
+
 class ArtistMigrationTest(unittest.TestCase):
-    """Version 2 de la base : colonne 'artist' dans la table songs."""
+    """Migrations : version 2 (artiste) puis version 3 (detail des parties)."""
 
     def test_old_database_is_migrated_without_losing_songs(self) -> None:
         import os
@@ -111,16 +133,13 @@ class ArtistMigrationTest(unittest.TestCase):
         self.addCleanup(os.remove, path)
         # On fabrique une base "version 1", comme celle des joueurs avant la mise a jour.
         old = sqlite3.connect(path)
-        old.executescript("""
-            CREATE TABLE songs (
-                id INTEGER PRIMARY KEY, hash TEXT NOT NULL UNIQUE, title TEXT NOT NULL,
-                filename TEXT NOT NULL, duration_ms INTEGER NOT NULL,
-                preview_ms INTEGER NOT NULL DEFAULT 0, bpm REAL
-            );
-            PRAGMA user_version = 1;
-        """)
+        old.executescript(V1_SCHEMA)
         old.execute("INSERT INTO songs (hash, title, filename, duration_ms) VALUES (?, ?, ?, ?)",
                     (HASH_A, "ancien_titre", "a.wav", 1000))
+        old.execute("INSERT INTO levels (song_id, difficulty, generator_version, format_version,"
+                    " notes_json) VALUES (1, 40, 1, 1, '[]')")
+        old.execute("INSERT INTO scores (level_id, score, accuracy, max_combo, mode)"
+                    " VALUES (1, 500, 0.5, 7, 'solo')")
         old.commit()
         old.close()
 
@@ -129,7 +148,22 @@ class ArtistMigrationTest(unittest.TestCase):
         self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], db.SCHEMA_VERSION)
         song = repo.get_song_by_hash(conn, HASH_A)
         self.assertEqual(song["title"], "ancien_titre")   # rien n'est perdu
-        self.assertIsNone(song["artist"])                 # nouvelle colonne, vide
+        self.assertIsNone(song["artist"])                 # version 2 : colonne vide
+        game = conn.execute("SELECT * FROM scores").fetchone()
+        self.assertEqual(game["score"], 500)               # la partie est gardee
+        self.assertIsNone(game["hits"])                    # version 3 : detail vide
+        self.assertIsNone(game["miss"])
+
+    def test_score_details_are_saved(self) -> None:
+        conn = db.connect(":memory:")
+        self.addCleanup(conn.close)
+        song_id = repo.add_song(conn, HASH_A, "Titre", "a.wav", 1000)
+        level_id = repo.add_level(conn, song_id, make_level())
+        repo.add_score(conn, level_id, 900, 0.9, 30, hits=90, perfect=40, miss=10)
+        game = repo.best_scores(conn, level_id)[0]
+        self.assertEqual((game["hits"], game["perfect"], game["miss"]), (90, 40, 10))
+        with self.assertRaises(sqlite3.IntegrityError):
+            repo.add_score(conn, level_id, 900, 0.9, 30, hits=-1)
 
     def test_add_and_update_song_info(self) -> None:
         conn = db.connect(":memory:")

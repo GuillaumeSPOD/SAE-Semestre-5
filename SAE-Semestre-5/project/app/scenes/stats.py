@@ -2,6 +2,8 @@
 
 - Resume  : les statistiques globales du joueur : trois grandes stats mises
             en avant, puis deux panneaux en liste (Activite, Bibliotheque).
+- Progression : calendrier d'activite, progression, detail des notes, rangs
+            et habitudes de jeu.
 - Niveaux : la liste sur trois etages, comme la liste des musiques :
             musique -> ses niveaux (un par difficulte) -> la progression et
             les meilleurs scores d'un niveau.
@@ -17,7 +19,16 @@ from app.ui.widgets import back_button
 from app.ui.theme import WIDTH, HEIGHT
 from utils.mathutil import clamp, lerp
 
-TABS = ("Resume", "Niveaux")
+TABS = ("Resume", "Progression", "Niveaux")
+SUMMARY_TAB, PROGRESS_TAB, LEVELS_TAB = 0, 1, 2
+
+# Onglet Progression : 4 panneaux sur 2 lignes
+ROW1 = (165, 215)                    # (haut, hauteur) de la premiere ligne
+ROW2 = (400, 235)
+LEFT_W = 470                         # largeur des panneaux de gauche
+CAL_WEEKS = 12                       # semaines affichees dans le calendrier
+CAL_CELL = 18
+CAL_STEP = 22
 TAB_W = 200
 TAB_H = 38
 TAB_Y = 104
@@ -58,6 +69,7 @@ class StatsScene(Scene):
         self.tab = 0
         self.stats = None
         self.summary = {}            # statistiques calculees en Python (series, records...)
+        self.progress = {}           # donnees de l'onglet Progression
         self.songs = []
         self.expanded_song = None    # index de la musique ouverte
         self.expanded_level = None   # (musique, niveau) dont on voit le detail
@@ -71,7 +83,9 @@ class StatsScene(Scene):
     def on_enter(self):
         from config import GENERATOR_VERSION
         from data import repo
-        from utils.stats import count_records, group_by_song, streaks, visible_levels
+        from utils.stats import (calendar_weeks, count_records, favorite_moment, games_per_day,
+                                 grade_counts, group_by_song, progression, streaks,
+                                 visible_levels)
 
         self.tab = 0
         self.message = ""
@@ -91,6 +105,7 @@ class StatsScene(Scene):
         except (OSError, sqlite3.Error, ValueError) as error:
             self.stats = None
             self.summary = {}
+            self.progress = {}
             self.songs = []
             self.message = f"Impossible de lire les statistiques : {error}"
             return
@@ -105,6 +120,18 @@ class StatsScene(Scene):
             "never_played": sum(
                 1 for song in self.songs for level in song["levels"] if level["games"] == 0
             ),
+        }
+        played_ats = [game["played_at"] for game in history]
+        per_day = games_per_day(played_ats)
+        self.progress = {
+            "calendar": calendar_weeks(per_day, weeks=CAL_WEEKS),
+            "days_played": sum(
+                1 for column in calendar_weeks(per_day, weeks=CAL_WEEKS)
+                for cell in column if cell and cell[1] > 0
+            ),
+            "progression": progression(history),
+            "moment": favorite_moment(played_ats),
+            "grades": grade_counts(history),
         }
         # Une seule musique : on l'ouvre directement.
         if len(self.songs) == 1:
@@ -233,7 +260,7 @@ class StatsScene(Scene):
                 self.switch_tab(self.tab - 1 if event.key == pygame.K_LEFT else self.tab + 1)
             elif event.key == pygame.K_RIGHT:
                 self.switch_tab(self.tab + 1)
-            elif self.tab == 1:
+            elif self.tab == LEVELS_TAB:
                 if event.key == pygame.K_UP:
                     self.move(-1)
                 elif event.key == pygame.K_DOWN:
@@ -241,7 +268,7 @@ class StatsScene(Scene):
                 elif event.key == pygame.K_RETURN and self.songs:
                     self.activate(self.cursor)
 
-        elif event.type == pygame.MOUSEWHEEL and self.tab == 1:
+        elif event.type == pygame.MOUSEWHEEL and self.tab == LEVELS_TAB:
             _, content_h = self.layout()
             self.scroll_target = clamp(
                 self.scroll_target - event.y * 70, 0, self.max_scroll(content_h)
@@ -252,7 +279,7 @@ class StatsScene(Scene):
                 if self.tab_rect(index).collidepoint(event.pos):
                     self.switch_tab(index)
                     return
-            if self.tab != 1 or not (VIEW_TOP <= event.pos[1] <= VIEW_BOTTOM):
+            if self.tab != LEVELS_TAB or not (VIEW_TOP <= event.pos[1] <= VIEW_BOTTOM):
                 return
             rows, _ = self.layout()
             for key, y, h in rows:
@@ -270,8 +297,11 @@ class StatsScene(Scene):
     def draw(self, surface):
         theme.draw_title(surface, "STATISTIQUES", 62, size=52)
         self.draw_tabs(surface)
-        if self.tab == 0:
+        if self.tab == SUMMARY_TAB:
             self.draw_summary_tab(surface)
+            hint = "Gauche/Droite : changer d'onglet | Echap : retour"
+        elif self.tab == PROGRESS_TAB:
+            self.draw_progress_tab(surface)
             hint = "Gauche/Droite : changer d'onglet | Echap : retour"
         else:
             self.draw_levels_tab(surface)
@@ -397,6 +427,146 @@ class StatsScene(Scene):
                     theme.draw_text(surface, note, 15, theme.TEXT_DIM, anchor="midright",
                                     pos=(left - 10, middle))
 
+    # ------------------------------------------------------ onglet Progression
+
+    def draw_progress_tab(self, surface):
+        """Calendrier et progression en haut ; notes, rangs et habitudes en bas."""
+        if self.stats is None:
+            return
+        right_x = ROW_X + LEFT_W + 20
+        right_w = ROW_X + ROW_W - right_x
+        self.draw_calendar(surface, pygame.Rect(ROW_X, ROW1[0], LEFT_W, ROW1[1]))
+        self.draw_progression(surface, pygame.Rect(right_x, ROW1[0], right_w, ROW1[1]))
+        self.draw_notes(surface, pygame.Rect(ROW_X, ROW2[0], LEFT_W, ROW2[1]))
+        self.draw_grades_and_habits(surface, pygame.Rect(right_x, ROW2[0], right_w, ROW2[1]))
+
+    def panel_title(self, surface, rect, title):
+        draw_soft_panel(surface, rect, theme.ACCENT_BLUE)
+        theme.draw_text(surface, title, 16, theme.ACCENT_BLUE, bold=True,
+                        anchor="midleft", pos=(rect.x + 20, rect.y + 24))
+
+    def draw_calendar(self, surface, rect):
+        """Une case par jour sur 12 semaines : plus elle est claire, plus on a joue."""
+        self.panel_title(surface, rect, f"ACTIVITE - {CAL_WEEKS} DERNIERES SEMAINES")
+        grid_x, grid_y = rect.x + 52, rect.y + 48
+        for row, name in ((0, "Lun"), (2, "Mer"), (4, "Ven"), (6, "Dim")):
+            theme.draw_text(surface, name, 13, theme.TEXT_DIM, anchor="midleft",
+                            pos=(rect.x + 18, grid_y + row * CAL_STEP + CAL_CELL // 2))
+        today = date_today()
+        for col, column in enumerate(self.progress.get("calendar", [])):
+            for row, cell in enumerate(column):
+                if cell is None:
+                    continue
+                day, count = cell
+                box = pygame.Rect(grid_x + col * CAL_STEP, grid_y + row * CAL_STEP,
+                                  CAL_CELL, CAL_CELL)
+                pygame.draw.rect(surface, activity_color(count), box, border_radius=4)
+                if day == today:
+                    pygame.draw.rect(surface, theme.TEXT, box, 1, border_radius=4)
+
+        # A droite de la grille : le total et la legende
+        info_x = grid_x + CAL_WEEKS * CAL_STEP + 18
+        days = self.progress.get("days_played", 0)
+        theme.draw_text(surface, str(days), 34, theme.TEXT, bold=True, anchor="midleft",
+                        pos=(info_x, rect.y + 78))
+        theme.draw_text(surface, f"jour{plural(days)} joue{plural(days)}", 15, theme.TEXT_DIM,
+                        anchor="midleft", pos=(info_x, rect.y + 108))
+        # Legende : 5 cases de la moins claire a la plus claire
+        legend_y = rect.bottom - 46
+        for i, count in enumerate((0, 1, 2, 3, 5)):
+            box = pygame.Rect(info_x + i * 16, legend_y, 13, 13)
+            pygame.draw.rect(surface, activity_color(count), box, border_radius=3)
+        theme.draw_text(surface, "moins  ->  plus", 12, theme.TEXT_DIM, anchor="midleft",
+                        pos=(info_x, legend_y + 28))
+
+    def draw_progression(self, surface, rect):
+        """Precision moyenne des premieres parties comparee aux dernieres."""
+        self.panel_title(surface, rect, "PROGRESSION")
+        data = self.progress.get("progression")
+        if data is None:
+            theme.draw_text(surface, "Joue au moins 4 parties", 17, theme.TEXT_DIM,
+                            pos=(rect.centerx, rect.centery - 2))
+            theme.draw_text(surface, "pour voir ta progression.", 17, theme.TEXT_DIM,
+                            pos=(rect.centerx, rect.centery + 22))
+            return
+        left_x, right_x = rect.x + rect.w * 0.27, rect.x + rect.w * 0.73
+        theme.draw_text(surface, "Debut", 15, theme.TEXT_DIM, pos=(left_x, rect.y + 60))
+        theme.draw_text(surface, "Maintenant", 15, theme.TEXT_DIM, pos=(right_x, rect.y + 60))
+        theme.draw_text(surface, f"{data['first_accuracy'] * 100:.0f} %", 32, theme.TEXT_DIM,
+                        bold=True, pos=(left_x, rect.y + 94))
+        theme.draw_text(surface, f"{data['last_accuracy'] * 100:.0f} %", 32, theme.TEXT,
+                        bold=True, pos=(right_x, rect.y + 94))
+        draw_arrow_right(surface, rect.centerx, rect.y + 94, theme.TEXT_DIM)
+
+        gain = round((data["last_accuracy"] - data["first_accuracy"]) * 100)
+        color = theme.VALID if gain >= 0 else theme.INVALID
+        sign = "+" if gain >= 0 else ""
+        theme.draw_text(surface, f"{sign}{gain} point{plural(abs(gain))} de precision", 18,
+                        color, bold=True, pos=(rect.centerx, rect.y + 138))
+        theme.draw_text(
+            surface,
+            f"Score moyen : {data['first_score']:.0f}  ->  {data['last_score']:.0f}",
+            15, theme.TEXT_DIM, pos=(rect.centerx, rect.y + 166),
+        )
+        sample = data["sample"]
+        theme.draw_text(surface, f"({sample} premiere{plural(sample)} et {sample} derniere"
+                        f"{plural(sample)} parties)", 13, theme.TEXT_DIM,
+                        pos=(rect.centerx, rect.bottom - 18))
+
+    def draw_notes(self, surface, rect):
+        """Total des notes, taux de perfect et full combos."""
+        from utils.stats import format_accuracy, perfect_rate
+
+        stats = self.stats
+        self.panel_title(surface, rect, "NOTES")
+        detailed = stats["detailed_games"] > 0
+        full = stats["full_combos"]
+        rows = (
+            ("Notes touchees", str(stats["total_hits"]) if detailed else "-", None),
+            ("Notes ratees", str(stats["total_miss"]) if detailed else "-", None),
+            ("Taux de perfect",
+             format_accuracy(perfect_rate(stats["total_perfect"], stats["total_hits"])),
+             f"{stats['total_perfect']} perfect" if detailed else None),
+            ("Full combos", str(full) if detailed else "-",
+             "parties sans note ratee" if detailed else None),
+        )
+        draw_rows(surface, rect, rows, top=48, height=42)
+        if stats["games"] > stats["detailed_games"]:
+            # Les parties d'avant la mise a jour n'ont pas ce detail
+            theme.draw_text(
+                surface,
+                f"Detail disponible pour {stats['detailed_games']} partie"
+                f"{plural(stats['detailed_games'])} sur {stats['games']}",
+                13, theme.TEXT_DIM, pos=(rect.centerx, rect.bottom - 16),
+            )
+
+    def draw_grades_and_habits(self, surface, rect):
+        """Nombre de parties par rang, puis artiste et moment preferes."""
+        self.panel_title(surface, rect, "RANGS ET HABITUDES")
+        grades = self.progress.get("grades", {})
+        tile_w = (rect.w - 40 - 4 * 8) // 5
+        for i, letter in enumerate(("S", "A", "B", "C", "D")):
+            tile = pygame.Rect(rect.x + 20 + i * (tile_w + 8), rect.y + 44, tile_w, 62)
+            color = GRADE_COLORS[letter]
+            count = grades.get(letter, 0)
+            pygame.draw.rect(surface, theme.scale_color(color, 0.22 if count else 0.1), tile,
+                             border_radius=10)
+            pygame.draw.rect(surface, theme.scale_color(color, 0.8 if count else 0.35), tile, 1,
+                             border_radius=10)
+            theme.draw_text(surface, letter, 24, color if count else theme.TEXT_DIM, bold=True,
+                            pos=(tile.centerx, tile.y + 22))
+            theme.draw_text(surface, str(count), 15, theme.TEXT if count else theme.TEXT_DIM,
+                            pos=(tile.centerx, tile.y + 47))
+
+        stats = self.stats
+        moment = self.progress.get("moment")
+        rows = (
+            ("Artiste favori",
+             shorten(stats["favorite_artist"], 12) if stats.get("favorite_artist") else "-",
+             None),
+            ("Tu joues surtout", moment[0] if moment else "-", None),
+        )
+        draw_rows(surface, rect, rows, top=122, height=44)
     # --------------------------------------------------------- onglet Niveaux
 
     def row_rect(self, key, y, h):
@@ -544,6 +714,14 @@ class StatsScene(Scene):
                         pos=(rect.x + 200, y))
         theme.draw_text(surface, f"combo {row['max_combo']}", 17, theme.TEXT_DIM,
                         anchor="midleft", pos=(rect.x + 290, y))
+        # detail de la partie (enregistre depuis la version 3 de la base)
+        if row.get("miss") is not None:
+            if row["miss"] == 0 and (row.get("hits") or 0) > 0:
+                theme.draw_text(surface, "FULL COMBO", 15, theme.PERFECT, bold=True,
+                                anchor="midleft", pos=(rect.x + 400, y))
+            else:
+                theme.draw_text(surface, f"{row['miss']} ratee{plural(row['miss'])}", 16,
+                                theme.INVALID, anchor="midleft", pos=(rect.x + 400, y))
         theme.draw_text(surface, format_date(row["played_at"]), 16, theme.TEXT_DIM,
                         anchor="midright", pos=(rect.right - 16, y))
 
@@ -566,6 +744,51 @@ def draw_soft_panel(surface, rect, color, glow=0.0, alpha=175):
     surface.blit(tmp, rect.topleft)
     theme.draw_glow_rect(surface, rect, theme.scale_color(color, 0.7), glow,
                          radius=14, width=1)
+
+
+def date_today():
+    from datetime import date
+
+    return date.today()
+
+
+def activity_color(count):
+    """Couleur d'une case du calendrier selon le nombre de parties ce jour-la."""
+    if count <= 0:
+        return (32, 24, 62)
+    level = min(count, 4) / 4.0
+    return theme.mix(theme.scale_color(theme.ACCENT_BLUE, 0.45), theme.ACCENT, level)
+
+
+def draw_arrow_right(surface, x, y, color):
+    pygame.draw.line(surface, color, (x - 16, y), (x + 10, y), 3)
+    pygame.draw.polygon(surface, color, [(x + 16, y), (x + 6, y - 7), (x + 6, y + 7)])
+
+
+def draw_rows(surface, rect, rows, top, height):
+    """Lignes 'nom a gauche, valeur a droite' (avec une precision grise facultative)."""
+    for i, (label, text, note) in enumerate(rows):
+        y = rect.y + top + i * height
+        pygame.draw.line(surface, (58, 48, 98), (rect.x + 20, y), (rect.right - 20, y), 1)
+        middle = y + height // 2
+        theme.draw_text(surface, label, 17, theme.TEXT_DIM, anchor="midleft",
+                        pos=(rect.x + 20, middle))
+        value = theme.draw_text(surface, text, 19, theme.TEXT, bold=True, anchor="midright",
+                                pos=(rect.right - 20, middle))
+        if note:
+            left = value.left if value is not None else rect.right - 60
+            theme.draw_text(surface, note, 14, theme.TEXT_DIM, anchor="midright",
+                            pos=(left - 10, middle))
+
+
+# Couleur de chaque rang (comme sur l'ecran de resultats)
+GRADE_COLORS = {
+    "S": theme.PERFECT,
+    "A": theme.VALID,
+    "B": theme.ACCENT_BLUE,
+    "C": theme.WARNING,
+    "D": theme.INVALID,
+}
 
 
 def days_text(count):

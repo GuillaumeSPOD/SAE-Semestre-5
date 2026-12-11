@@ -171,15 +171,22 @@ def add_score(
     accuracy: float,
     max_combo: int,
     mode: str = "solo",
+    hits: int | None = None,
+    perfect: int | None = None,
+    miss: int | None = None,
 ) -> int:
-    """Enregistre un score. accuracy entre 0 et 1, mode "solo" ou "multi"."""
+    """Enregistre un score. accuracy entre 0 et 1, mode "solo" ou "multi".
+
+    hits / perfect / miss : detail de la partie (notes touchees, dont parfaites,
+    et notes ratees). Facultatifs.
+    """
     with connection:
         cursor = connection.execute(
             """
-            INSERT INTO scores (level_id, score, accuracy, max_combo, mode)
-            VALUES (?, ?, ?, ?, ?)
+            INSERT INTO scores (level_id, score, accuracy, max_combo, mode, hits, perfect, miss)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            (level_id, score, accuracy, max_combo, mode),
+            (level_id, score, accuracy, max_combo, mode, hits, perfect, miss),
         )
     return cursor.lastrowid
 
@@ -211,7 +218,10 @@ def player_stats(connection: sqlite3.Connection) -> dict:
       - best_score, best_score_title, best_score_difficulty (le meilleur score
         tous niveaux confondus, et sur quel niveau il a ete fait) ;
       - average_difficulty, favorite_difficulty, favorite_difficulty_games ;
-      - favorite_song, favorite_song_games (musique la plus jouee).
+      - favorite_song, favorite_song_games (musique la plus jouee) ;
+      - detailed_games, total_hits, total_perfect, total_miss, full_combos
+        (calcules sur les parties enregistrees avec leur detail) ;
+      - artists, favorite_artist, favorite_artist_games.
     """
     row = connection.execute(
         """
@@ -268,6 +278,39 @@ def player_stats(connection: sqlite3.Connection) -> dict:
     ).fetchone()
     stats["favorite_song"] = favorite["title"] if favorite else None
     stats["favorite_song_games"] = favorite["games"] if favorite else 0
+
+    # Detail des parties (seulement celles jouees depuis la version 3 de la base)
+    notes = connection.execute(
+        """
+        SELECT COUNT(*)                                  AS detailed_games,
+               COALESCE(SUM(hits), 0)                    AS total_hits,
+               COALESCE(SUM(perfect), 0)                 AS total_perfect,
+               COALESCE(SUM(miss), 0)                    AS total_miss,
+               COALESCE(SUM(miss = 0 AND hits > 0), 0)   AS full_combos
+        FROM scores
+        WHERE hits IS NOT NULL
+        """
+    ).fetchone()
+    stats.update(dict(notes))
+
+    # Artistes : combien, et celui dont les musiques sont les plus jouees
+    stats["artists"] = connection.execute(
+        "SELECT COUNT(DISTINCT artist) FROM songs WHERE artist IS NOT NULL"
+    ).fetchone()[0]
+    artist = connection.execute(
+        """
+        SELECT s.artist, COUNT(*) AS games
+        FROM scores AS sc
+        JOIN levels AS l ON l.id = sc.level_id
+        JOIN songs  AS s ON s.id = l.song_id
+        WHERE s.artist IS NOT NULL
+        GROUP BY s.artist
+        ORDER BY games DESC, s.artist COLLATE NOCASE
+        LIMIT 1
+        """
+    ).fetchone()
+    stats["favorite_artist"] = artist["artist"] if artist else None
+    stats["favorite_artist_games"] = artist["games"] if artist else 0
     return stats
 
 
@@ -276,7 +319,8 @@ def score_history(connection: sqlite3.Connection, level_id: int | None = None) -
 
     Avec level_id : seulement les parties de ce niveau (pour la courbe de progression).
     """
-    query = "SELECT id, level_id, score, accuracy, max_combo, played_at FROM scores"
+    query = ("SELECT id, level_id, score, accuracy, max_combo, played_at, hits, perfect, miss"
+             " FROM scores")
     params: tuple = ()
     if level_id is not None:
         query += " WHERE level_id = ?"
