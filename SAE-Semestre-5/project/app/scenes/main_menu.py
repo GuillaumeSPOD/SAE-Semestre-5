@@ -2,6 +2,7 @@ import math
 
 import pygame
 
+from app import audio
 from app.scene import Scene
 from app.ui import theme
 from app.ui.theme import WIDTH, HEIGHT
@@ -30,6 +31,7 @@ class MainMenuScene(Scene):
         ]
 
     def activate(self, index):
+        audio.play_sfx("click")
         target = ENTRIES[index][1]
         if target is None:
             self.manager.running = False

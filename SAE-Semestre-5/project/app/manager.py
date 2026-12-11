@@ -1,5 +1,6 @@
 import pygame
 
+from app import audio
 from app.ui import theme
 from app.ui.theme import WIDTH, HEIGHT
 from utils.mathutil import ease_in_out, lerp
@@ -39,6 +40,12 @@ class SceneManager:
             return
         if name == self.current_name:
             return
+        if name == "results":
+            audio.play_sfx("results", loops=-1)
+        else:
+            audio.stop_sfx("results")
+        if name == "main_menu":
+            audio.play_sfx("back")
         target = self.scenes[name]
         if kind is None:
             both_placed = self.current.pos is not None and target.pos is not None

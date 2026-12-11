@@ -1,5 +1,6 @@
 import pygame
 
+from app import audio
 from app.scene import Scene
 from app.ui import theme
 from app.ui.theme import WIDTH, HEIGHT
@@ -8,14 +9,15 @@ from gameplay.track import LANE_COLORS
 
 ROW_W = 580
 ROW_H = 42
-ROW_Y0 = 135
-ROW_STEP = 50
-ROW_COUNT = 9
+ROW_Y0 = 125
+ROW_STEP = 47
+ROW_COUNT = 10
 IDX_VOLUME = 0
-IDX_RESET = 5
-IDX_HOLD = 6
-IDX_SHOW = 7
-IDX_BACK = 8
+IDX_SFX = 1
+IDX_RESET = 6
+IDX_HOLD = 7
+IDX_SHOW = 8
+IDX_BACK = 9
 
 
 class SettingsScene(Scene):
@@ -32,6 +34,10 @@ class SettingsScene(Scene):
             (x + 250, ROW_Y0 + ROW_H // 2 - 6, 240, 12), 0, 100,
             int(self.state.music_volume * 100),
         )
+        self.sfx_slider = Slider(
+            (x + 250, ROW_Y0 + ROW_STEP + ROW_H // 2 - 6, 240, 12), 0, 100,
+            int(self.state.sfx_volume * 100),
+        )
 
     def row_rect(self, i):
         return pygame.Rect(self.row_x, ROW_Y0 + i * ROW_STEP, ROW_W, ROW_H)
@@ -40,9 +46,11 @@ class SettingsScene(Scene):
         self.index = 0
         self.waiting = None
         self.slider.value = int(round(self.state.music_volume * 100))
+        self.sfx_slider.value = int(round(self.state.sfx_volume * 100))
 
     def on_exit(self):
         self.slider.dragging = False
+        self.sfx_slider.dragging = False
 
     def toggle(self, index):
         if index == IDX_HOLD:
@@ -52,8 +60,8 @@ class SettingsScene(Scene):
         self.state.save()
 
     def activate(self, index):
-        if 1 <= index <= 4:
-            self.waiting = index - 1
+        if 2 <= index <= 5:
+            self.waiting = index - 2
         elif index == IDX_RESET:
             self.waiting = 4
         elif index in (IDX_HOLD, IDX_SHOW):
@@ -69,10 +77,21 @@ class SettingsScene(Scene):
                 self.waiting = None
             return
 
+        music_released = (event.type == pygame.MOUSEBUTTONUP and event.button == 1
+                          and self.slider.dragging)
         if self.slider.handle_event(event):
             self.state.set_volume(self.slider.value / 100.0)
             self.index = IDX_VOLUME
             return
+
+        released = (event.type == pygame.MOUSEBUTTONUP and event.button == 1
+                    and self.sfx_slider.dragging)
+        if self.sfx_slider.handle_event(event):
+            self.state.set_sfx_volume(self.sfx_slider.value / 100.0)
+            self.index = IDX_SFX
+            return
+        if released or music_released:
+            audio.play_sfx("slider")
 
         if event.type == pygame.KEYDOWN:
             if event.key == pygame.K_ESCAPE:
@@ -86,6 +105,11 @@ class SettingsScene(Scene):
                 if self.index == IDX_VOLUME:
                     self.state.set_volume(self.state.music_volume + direction * 0.1)
                     self.slider.value = int(round(self.state.music_volume * 100))
+                    audio.play_sfx("slider")
+                elif self.index == IDX_SFX:
+                    self.state.set_sfx_volume(self.state.sfx_volume + direction * 0.1)
+                    self.sfx_slider.value = int(round(self.state.sfx_volume * 100))
+                    audio.play_sfx("slider")
                 elif self.index in (IDX_HOLD, IDX_SHOW):
                     self.toggle(self.index)
             elif event.key == pygame.K_RETURN:
@@ -95,7 +119,7 @@ class SettingsScene(Scene):
             for i in range(ROW_COUNT):
                 if self.row_rect(i).collidepoint(event.pos):
                     self.index = i
-                    if i != IDX_VOLUME:
+                    if i not in (IDX_VOLUME, IDX_SFX):
                         self.activate(i)
                     break
 
@@ -112,21 +136,27 @@ class SettingsScene(Scene):
         for i in range(ROW_COUNT):
             rect = self.row_rect(i)
             color = theme.ACCENT
-            if 1 <= i <= 4:
-                color = LANE_COLORS[i - 1]
+            if 2 <= i <= 5:
+                color = LANE_COLORS[i - 2]
             theme.draw_panel(surface, rect, color, self.glow[i])
 
         left = lambda r: (r.x + 18, r.centery)
         right = lambda r: (r.right - 18, r.centery)
 
         r = self.row_rect(IDX_VOLUME)
-        theme.draw_text(surface, "Volume", 20, anchor="midleft", pos=left(r))
+        theme.draw_text(surface, "Volume musique", 20, anchor="midleft", pos=left(r))
         self.slider.draw(surface)
         theme.draw_text(surface, f"{self.slider.value} %", 18, theme.TEXT_DIM,
                         anchor="midright", pos=right(r))
 
+        r = self.row_rect(IDX_SFX)
+        theme.draw_text(surface, "Volume effets", 20, anchor="midleft", pos=left(r))
+        self.sfx_slider.draw(surface)
+        theme.draw_text(surface, f"{self.sfx_slider.value} %", 18, theme.TEXT_DIM,
+                        anchor="midright", pos=right(r))
+
         for lane in range(4):
-            r = self.row_rect(1 + lane)
+            r = self.row_rect(2 + lane)
             theme.draw_text(surface, f"Colonne {lane + 1}", 20,
                             LANE_COLORS[lane], anchor="midleft", pos=left(r))
             theme.draw_text(surface, self.state.lane_keys[lane].upper(), 24,

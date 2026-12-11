@@ -2,6 +2,7 @@ import sqlite3
 
 import pygame
 
+from app import audio
 from app.library import scan_songs
 from app.scene import Scene
 from app.ui import theme
@@ -97,6 +98,7 @@ class SongSelectScene(Scene):
     def toggle_song(self, i):
         self.expanded = None if self.expanded == i else i
         self.cursor = ("song", i)
+        audio.play_sfx("open" if self.expanded == i else "close")
         self.ensure_visible()
 
     def play_level(self, i, j):
@@ -104,6 +106,7 @@ class SongSelectScene(Scene):
         if not song["audio_supported"]:
             self.message = f"WAV introuvable ou non pris en charge : {song['audio_path']}"
             return
+        audio.play_sfx("select")
         try:
             self.manager.play_level(song["levels"][j]["id"])
         except (ImportError, OSError, sqlite3.Error, ValueError, KeyError) as error:
@@ -116,6 +119,7 @@ class SongSelectScene(Scene):
             self.play_level(key[1], key[2])
 
     def open_generator(self):
+        audio.play_sfx("click")
         self.manager.scenes["generate"].open_for("song_select")
         self.manager.go("generate", "fade")
 

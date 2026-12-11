@@ -27,6 +27,12 @@ maximum_notes_in_a_frame = 2
 frequency_interval_between_two_indexes = 10
 time_difference_between_frames = 0.05
 
+#Percussion removal (HPSS). The first value is the smoothing in frames (about 0.75 s), the second in frequency bins.
+#Do not use the librosa default (31, 31): with 50 ms frames it also removes short notes.
+HPSS_KERNEL = (15, 31)
+#Higher removes more percussion, but also weakens real notes.
+HPSS_MARGIN = 2.0
+
 
 ####################################################################
 
@@ -43,7 +49,7 @@ def get_amplitude_threshold_list(spectrogramme, taken_frame_interval_lenght):
 	max_list = np.max(spectrogramme, axis=0)
 	size = 2 * taken_frame_interval_lenght + 1
 	local_max = maximum_filter1d(max_list, size=size, mode="constant", cval=0)
-	return local_max - (difficulty * 2 / 50) - intensity_boost_list
+	return local_max - 1 - (difficulty * 2 / 50) - intensity_boost_list
 
 
 
@@ -87,7 +93,7 @@ def approximative_multiples(value:int):
 #We try to determine which candidates are actually notes
 def determine_notes_in_frame(spectrogramme, frame:int, threshold, frames_since_last_note):
 	
-	candidate_frequency = determine_candidates(spectrogramme, frame, max(30, threshold - sqrt(frames_since_last_note) + 3))
+	candidate_frequency = determine_candidates(spectrogramme, frame, max(30, threshold - sqrt(frames_since_last_note)/1.5 + 1.5))
 	candidate_weights = []
 	
 	if (candidate_frequency == []):
@@ -217,45 +223,73 @@ def convert_note_detections_to_durations(liste_notes):
 			
 			
 	return notes
-	
+
+
+
+
 
 
 #Attributes a column to the different notes. Tries to make it so notes don't overlap
 def put_notes_in_columns(liste_notes, number_of_columns):
 	
 	notes = []
-	number_of_notes = len(liste_notes)
-	notes_par_column = max(number_of_notes//number_of_columns, 1)
 	
-	liste_notes_triees = sorted(liste_notes, key=lambda x: x['frequency'])
-	
-	preferred_column = {}
-	for note_index in range(0, number_of_notes):
-		preferred_column[liste_notes_triees[note_index]["id"]] = min(note_index//notes_par_column, number_of_columns - 1)
+	stay_range = 10 - difficulty/10
+	step_one_range = 50 - difficulty/5
 	
 	last_end = [-MIN_GAP_MS] * number_of_columns
 	
-	for note in sorted(liste_notes, key=lambda x: x['time_ms']):
+	column = 2 % number_of_columns
+	last_frequency = None
+	
+	no_changes_since = 0
+	
+	for note in sorted(liste_notes, key=lambda x: (x['time_ms'], x['frequency'])):
 		
 		time = note["time_ms"]
 		
-		for shift in range(0, number_of_columns):
+		if (last_frequency is not None):
 			
-			column_index = (preferred_column[note["id"]] + shift) % number_of_columns
+			difference = (note["frequency"] - last_frequency) * (1 + 0.1 * no_changes_since)
 			
-			if time >= last_end[column_index] + MIN_GAP_MS:
+			if (abs(difference) <= stay_range):
+				no_changes_since += 1
+				if (no_changes_since > 3):
+					step = 1
+					no_changes_since = 0
+				else:
+					step = 0
+				
+			elif (abs(difference) <= step_one_range):
+				step = 1
+				no_changes_since = 0
+			else:
+				step = 2
+				no_changes_since = 0
+			
+			if (difference < 0):
+				step = -step
+			
+			column = (column + step) % number_of_columns
+		
+		last_frequency = note["frequency"]
+		
+		for attempt in range(0, number_of_columns):
+			
+			if time >= last_end[column] + MIN_GAP_MS:
 				
 				notes.append({"id" : note["id"], 
-					"column" : column_index,
+					"column" : column,
 					"time_ms": time,
 					"duration_ms": note["duration_ms"],
 					})
 				
-				last_end[column_index] = time + note["duration_ms"]
+				last_end[column] = time + note["duration_ms"]
 				break
+			
+			column = (column + 1) % number_of_columns
 	
 	return notes
-
 	
 	
 	
@@ -265,7 +299,9 @@ def generate_notes(y, sr, diff):
     difficulty = diff
     maximum_notes_in_a_frame = max(round(diff / 20), 1)
     D = librosa.stft(y, n_fft=n_fft_setting, hop_length=hop_lenght_setting)
-    S_db = librosa.amplitude_to_db(np.abs(D), ref=np.max) + 80
+    magnitude = np.abs(D)
+    harmonic, _ = librosa.decompose.hpss(magnitude, kernel_size=HPSS_KERNEL, margin=HPSS_MARGIN)
+    S_db = librosa.amplitude_to_db(harmonic, ref=np.max(magnitude)) + 80
     freqs = librosa.fft_frequencies(sr=sr, n_fft=n_fft_setting)
     times = librosa.frames_to_time([0, 1], sr=sr, hop_length=hop_lenght_setting, n_fft=n_fft_setting)
     frequency_interval_between_two_indexes = int(freqs[1] - freqs[0])

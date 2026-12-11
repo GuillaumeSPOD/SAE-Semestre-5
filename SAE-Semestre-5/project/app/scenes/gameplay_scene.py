@@ -158,7 +158,6 @@ class GameplayScene(Scene):
             note["missed"] = True
             self.score.miss += 1
         self.score.combo = 0
-        self.trigger_audio_mistake()
         self.show_judgement(text)
         self.fx.miss(note["lane"] if note is not None else None)
 
@@ -181,6 +180,7 @@ class GameplayScene(Scene):
 
         note["judged"] = True
         score.hits += 1
+        audio.play_sfx("hit")
         score.combo += 1
         score.max_combo = max(score.max_combo, score.combo)
 
@@ -230,6 +230,7 @@ class GameplayScene(Scene):
                 self.level_finished = True
                 self.level_end_wait_start = pygame.time.get_ticks()
                 audio.stop()
+                audio.play_sfx("finish")
         else:
             elapsed = (pygame.time.get_ticks() - self.level_end_wait_start) / 1000.0
             if elapsed >= END_LEVEL_DELAY:

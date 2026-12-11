@@ -3,6 +3,7 @@ from pathlib import Path
 
 import pygame
 
+from app import audio
 from app.scene import Scene
 from app.ui import theme
 from app.ui.theme import WIDTH, HEIGHT
@@ -189,6 +190,10 @@ class GenerateScene(Scene):
 
     def handle_event(self, event):
         busy = self.active_import is not None
+        released = (event.type == pygame.MOUSEBUTTONUP and event.button == 1
+                    and self.slider.dragging)
+        if released:
+            audio.play_sfx("slider")
         if not busy and self.slider.handle_event(event):
             self.state.set_difficulty(self.slider.value)
             self.index = 1
@@ -208,6 +213,7 @@ class GenerateScene(Scene):
                     direction = -1 if event.key == pygame.K_LEFT else 1
                     self.slider.value = max(0, min(100, self.slider.value + direction * step))
                     self.state.set_difficulty(self.slider.value)
+                    audio.play_sfx("slider")
             elif event.key == pygame.K_RETURN:
                 self.activate(items[min(self.index, len(items) - 1)])
 
