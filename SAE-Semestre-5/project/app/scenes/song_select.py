@@ -7,7 +7,7 @@ from app.library import scan_songs
 from app.scene import Scene
 from app.ui import theme
 from app.ui.theme import WIDTH, HEIGHT
-from app.ui.widgets import Button
+from app.ui.widgets import Button, back_button
 from utils.mathutil import clamp, lerp
 
 VIEW_TOP = 120
@@ -24,6 +24,7 @@ class SongSelectScene(Scene):
 
     def __init__(self, manager):
         super().__init__(manager)
+        self.b_back = back_button()
         self.songs = []
         self.expanded = None
         self.cursor = ("song", 0)
@@ -124,6 +125,10 @@ class SongSelectScene(Scene):
         self.manager.go("generate", "fade")
 
     def handle_event(self, event):
+        if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1 \
+                and self.b_back.hit(event.pos):
+            self.manager.go("main_menu")
+            return
         if event.type == pygame.KEYDOWN:
             if event.key == pygame.K_ESCAPE:
                 self.manager.go("main_menu")
@@ -157,6 +162,7 @@ class SongSelectScene(Scene):
                     break
 
     def update(self, dt):
+        self.b_back.update(dt)
         self.scroll = lerp(self.scroll, self.scroll_target, min(1.0, dt * 14.0))
         self.generate_button.update(dt)
 
@@ -198,6 +204,7 @@ class SongSelectScene(Scene):
             pos=(WIDTH // 2 - 120, HEIGHT - 25),
         )
         self.generate_button.draw(surface)
+        self.b_back.draw(surface)
 
     def draw_row(self, surface, key, rect, intensity):
         if key[0] == "song":
