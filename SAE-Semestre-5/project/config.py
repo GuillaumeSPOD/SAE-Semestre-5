@@ -11,9 +11,7 @@ GENERATOR_VERSION = 2
 MAX_LEVEL_NOTES = 100_000
 PROJECT_DIR = Path(__file__).resolve().parent
 if getattr(sys, "frozen", False):
-    DATA_DIR = Path(os.environ.get(
-        "LOCALAPPDATA", Path.home() / "AppData" / "Local"
-    )) / "BeatForge"
+    DATA_DIR = Path(sys.executable).resolve().parent / "project"
 else:
     DATA_DIR = PROJECT_DIR
 SONGS_DIR = Path(os.environ.get(

@@ -10,7 +10,11 @@ from app.ui import theme
 class MultiplayerSetupInputTests(unittest.TestCase):
     def setUp(self):
         pygame.font.init()
-        state = SimpleNamespace(mp_name="Joueur", mp_room_code="")
+        state = SimpleNamespace(
+            mp_name="Joueur",
+            mp_host="",
+            mp_room_code="",
+        )
         multiplayer = SimpleNamespace(error="", selected_room=None)
         manager = SimpleNamespace(
             state=state,
@@ -63,6 +67,28 @@ class MultiplayerSetupInputTests(unittest.TestCase):
         )
 
         self.assertEqual(self.state.mp_name, "Alice")
+
+    def test_server_address_can_be_entered_with_keyboard(self):
+        host_field = self.scene.rects[1]
+        self.scene.handle_event(
+            pygame.event.Event(
+                pygame.MOUSEBUTTONDOWN,
+                button=1,
+                pos=(host_field.x + 16, host_field.centery),
+            )
+        )
+        self.scene.handle_event(
+            pygame.event.Event(
+                pygame.MOUSEBUTTONUP,
+                button=1,
+                pos=(host_field.x + 16, host_field.centery),
+            )
+        )
+        self.scene.handle_event(
+            pygame.event.Event(pygame.TEXTINPUT, text="203.0.113.42")
+        )
+
+        self.assertEqual(self.state.mp_host, "203.0.113.42")
 
 
 if __name__ == "__main__":

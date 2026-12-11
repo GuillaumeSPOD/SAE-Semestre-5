@@ -18,30 +18,37 @@ class MultiplayerSetupScene(Scene):
         self.field = 0
         self.action_index = 0
         self.time = 0.0
-        self.caret = [len(self.state.mp_name), len(self.state.mp_room_code)]
-        self.selection_anchor = [None, None]
+        self.caret = [
+            len(self.state.mp_name),
+            len(self.state.mp_host),
+            len(self.state.mp_room_code),
+        ]
+        self.selection_anchor = [None, None, None]
+        self.scroll_offsets = [0, 0, 0]
         self.dragging = False
         cx = WIDTH // 2
         self.rects = [
-            pygame.Rect(240, 220, 520, 54),
-            pygame.Rect(240, 320, 520, 54),
+            pygame.Rect(240, 205, 520, 48),
+            pygame.Rect(240, 288, 520, 48),
+            pygame.Rect(240, 371, 520, 48),
         ]
         self.b_create = Button(
-            "Creer un salon", 335, 425, width=310, color=theme.ACCENT_BLUE
+            "Creer un salon", 335, 457, width=310, color=theme.ACCENT_BLUE
         )
         self.b_join = Button(
-            "Rejoindre par code", 689, 425, width=310, color=theme.ACCENT
+            "Rejoindre par code", 689, 457, width=310, color=theme.ACCENT
         )
         self.b_browse = Button(
-            "Liste des salons", cx, 500, color=theme.ACCENT_BLUE
+            "Liste des salons", cx, 525, color=theme.ACCENT_BLUE
         )
-        self.b_back = Button("Retour", cx, 570, height=48)
+        self.b_back = Button("Retour", cx, 595, height=48)
 
     def on_enter(self):
         self.field = 0
         self.caret = [
             min(self.caret[0], len(self.state.mp_name)),
-            min(self.caret[1], len(self.state.mp_room_code)),
+            min(self.caret[1], len(self.state.mp_host)),
+            min(self.caret[2], len(self.state.mp_room_code)),
         ]
         pygame.key.start_text_input()
 
@@ -80,11 +87,17 @@ class MultiplayerSetupScene(Scene):
         self.manager.go("main_menu")
 
     def _value(self, field):
-        return self.state.mp_name if field == 0 else self.state.mp_room_code
+        return (
+            self.state.mp_name,
+            self.state.mp_host,
+            self.state.mp_room_code,
+        )[field]
 
     def _set_value(self, field, value):
         if field == 0:
             self.state.mp_name = value
+        elif field == 1:
+            self.state.mp_host = value
         else:
             self.state.mp_room_code = value
 
@@ -99,7 +112,7 @@ class MultiplayerSetupScene(Scene):
         value = self._value(field)
         selection = self._selection(field)
         start, end = selection or (self.caret[field], self.caret[field])
-        limit = 24 if field == 0 else 6
+        limit = (24, 253, 6)[field]
         replacement = replacement[:max(0, limit - len(value) + end - start)]
         updated = value[:start] + replacement + value[end:]
         self._set_value(field, updated)
@@ -109,7 +122,9 @@ class MultiplayerSetupScene(Scene):
     def _index_at_position(self, field, x):
         value = self._value(field)
         font = theme.get_font(24)
-        local_x = max(0, x - self.rects[field].x - 16)
+        local_x = max(
+            0, x - self.rects[field].x - 16 + self.scroll_offsets[field]
+        )
         for index in range(len(value)):
             midpoint = (
                 font.size(value[:index])[0] + font.size(value[:index + 1])[0]
@@ -129,7 +144,7 @@ class MultiplayerSetupScene(Scene):
     def handle_event(self, event):
         state = self.state
         if event.type == pygame.TEXTINPUT:
-            if self.field == 1:
+            if self.field == 2:
                 allowed = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
                 text = "".join(
                     character for character in event.text.upper()
@@ -242,9 +257,14 @@ class MultiplayerSetupScene(Scene):
         )
         values = (
             self.state.mp_name,
+            self.state.mp_host,
             self.state.mp_room_code,
         )
-        labels = ("Pseudo", "Code du salon (pour rejoindre)")
+        labels = (
+            "Pseudo",
+            "Adresse IP ou nom DNS du serveur",
+            "Code du salon (pour rejoindre)",
+        )
         for i, rect in enumerate(self.rects):
             theme.draw_text(surface, labels[i], 18, theme.TEXT_DIM,
                             anchor="bottomleft", pos=(rect.x, rect.y - 8))
@@ -257,6 +277,11 @@ class MultiplayerSetupScene(Scene):
             selected = font.render(value[start:end], True, theme.TEXT)
             text_y = rect.centery - prefix.get_height() // 2
             text_x = rect.x + 16
+            visible_width = rect.w - 32
+            self.scroll_offsets[i] = max(
+                0, prefix.get_width() - visible_width + 8
+            )
+            text_x -= self.scroll_offsets[i]
             old_clip = surface.get_clip()
             surface.set_clip(rect)
             surface.blit(prefix, (text_x, text_y))
@@ -267,7 +292,11 @@ class MultiplayerSetupScene(Scene):
                 surface.blit(highlight, (selected_x, text_y))
             surface.blit(selected, (selected_x, text_y))
             caret_x = selected_x + selected.get_width()
-            if i == self.field and int(self.time * 2) % 2 == 0:
+            if (
+                i == self.field
+                and int(self.time * 2) % 2 == 0
+                and rect.left + 8 <= caret_x <= rect.right - 8
+            ):
                 pygame.draw.line(
                     surface, theme.TEXT,
                     (caret_x, text_y),
@@ -283,7 +312,7 @@ class MultiplayerSetupScene(Scene):
                 f"Salon choisi : {owner}. Le code reste necessaire pour le rejoindre.",
                 16,
                 theme.TEXT_DIM,
-                pos=(WIDTH // 2, 395),
+                pos=(WIDTH // 2, 438),
             )
         self.b_create.draw(surface)
         self.b_join.draw(surface)
