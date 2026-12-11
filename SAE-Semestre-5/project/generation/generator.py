@@ -17,9 +17,9 @@ from scipy.ndimage import maximum_filter1d, uniform_filter1d
 n_fft_setting = 2205
 hop_lenght_setting = 1102
 
-MIN_HOLD_MS = 500
+MIN_HOLD_MS = 300
 MIN_GAP_MS = 100
-
+HOLD_GAP_FRAMES = 3
 #Values set by generate_notes before every generation. Defaults only avoid a NameError if a function is called alone.
 #Because of these globals, only one generation can run at a time.
 difficulty = 40
@@ -42,14 +42,14 @@ HPSS_MARGIN = 2.0
 
 #Getting the amplitude threshold that notes need to pass, this ensures the notes are audible and important within the melody.
 def get_amplitude_threshold_list(spectrogramme, taken_frame_interval_lenght):
-	avg_list = np.mean(spectrogramme, axis=0) * 1.25
+	avg_list = np.mean(spectrogramme, axis=0)
 	global_avg = np.mean(spectrogramme)
-	intensity_boost_list = uniform_filter1d(np.maximum((avg_list - global_avg)/10, -0.7), size=81, mode="nearest")
+	intensity_boost_list = uniform_filter1d(np.maximum((avg_list - global_avg)/10, 0.2), size=81, mode="nearest", origin=40) * 3
 	
 	max_list = np.max(spectrogramme, axis=0)
 	size = 2 * taken_frame_interval_lenght + 1
 	local_max = maximum_filter1d(max_list, size=size, mode="constant", cval=0)
-	return local_max - 1 - (difficulty * 2 / 50) - intensity_boost_list
+	return local_max - 0.2 - (difficulty * 2 / 50) - intensity_boost_list
 
 
 
@@ -92,8 +92,8 @@ def approximative_multiples(value:int):
 	
 #We try to determine which candidates are actually notes
 def determine_notes_in_frame(spectrogramme, frame:int, threshold, frames_since_last_note):
-	
-	candidate_frequency = determine_candidates(spectrogramme, frame, max(30, threshold - sqrt(frames_since_last_note)/1.5 + 1.5))
+	bias = (1 - difficulty/100)
+	candidate_frequency = determine_candidates(spectrogramme, frame, max(30, threshold - min(sqrt(1.2*frames_since_last_note), 3) + bias))
 	candidate_weights = []
 	
 	if (candidate_frequency == []):
@@ -205,7 +205,7 @@ def convert_note_detections_to_durations(liste_notes):
 			
 			info = active.get(freq)
 			
-			if info is not None and frame - info["last"] <= 2:
+			if info is not None and frame - info["last"] <= HOLD_GAP_FRAMES:
 				info["note"]["duration_ms"] = int(round((frame - info["start"]) * ms))
 				info["last"] = frame
 				
