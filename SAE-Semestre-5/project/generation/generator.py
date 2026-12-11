@@ -2,7 +2,7 @@
 import copy
 import numpy as np
 import librosa
-from math import sqrt
+from math import sqrt, exp
 from scipy.ndimage import maximum_filter1d, uniform_filter1d
 
 
@@ -42,14 +42,14 @@ HPSS_MARGIN = 2.0
 
 #Getting the amplitude threshold that notes need to pass, this ensures the notes are audible and important within the melody.
 def get_amplitude_threshold_list(spectrogramme, taken_frame_interval_lenght):
-	avg_list = np.mean(spectrogramme, axis=0)
+	avg_list = np.mean(spectrogramme, axis=0) *1.25
 	global_avg = np.mean(spectrogramme)
-	intensity_boost_list = uniform_filter1d(np.maximum((avg_list - global_avg)/10, 0.2), size=81, mode="nearest", origin=40) * 3
+	intensity_boost_list = uniform_filter1d(np.maximum((avg_list - global_avg)/10, 0.2), size=81, mode="nearest", origin=40) * 2.5
 	
 	max_list = np.max(spectrogramme, axis=0)
 	size = 2 * taken_frame_interval_lenght + 1
-	local_max = maximum_filter1d(max_list, size=size, mode="constant", cval=0)
-	return local_max - 0.2 - (difficulty * 2 / 50) - intensity_boost_list
+	local_max = maximum_filter1d(max_list, size=49, mode="constant", cval=0)
+	return local_max - 0.5 -(difficulty * 2 / 50) - intensity_boost_list
 
 
 
@@ -92,8 +92,15 @@ def approximative_multiples(value:int):
 	
 #We try to determine which candidates are actually notes
 def determine_notes_in_frame(spectrogramme, frame:int, threshold, frames_since_last_note):
-	bias = (1 - difficulty/100)
-	candidate_frequency = determine_candidates(spectrogramme, frame, max(30, threshold - min(sqrt(1.2*frames_since_last_note), 3) + bias))
+	candidate_frequency = determine_candidates(spectrogramme, frame,
+    max(
+        45,
+        threshold + min(
+            1.5 - (3 / (1 + exp((7 - difficulty/20) - frames_since_last_note))),
+            ((7 - difficulty/20) - frames_since_last_note) / 2
+        )
+    )
+)
 	candidate_weights = []
 	
 	if (candidate_frequency == []):
@@ -155,7 +162,7 @@ def determine_all_notes(spectrogramme):
 	frames_since_last_note = 0
 	notes_in_frame = []
 	threshold_list = get_amplitude_threshold_list(spectrogramme, 20)
-	regression_rate = min(difficulty/100, 0.90)
+	regression_rate = difficulty/100
 	
 	
 	for frame in range(0, len(spectrogramme[0])):
