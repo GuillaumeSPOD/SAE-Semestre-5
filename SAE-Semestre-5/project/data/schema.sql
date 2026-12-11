@@ -1,4 +1,4 @@
--- Schema de la base locale (game.db), version 2.
+-- Schema de la base locale (game.db), version 3.
 -- Execute par data/db.py lors de la creation de la base.
 
 -- Une musique, identifiee par le hash SHA-256 de son fichier audio.
@@ -34,6 +34,10 @@ CREATE TABLE IF NOT EXISTS scores (
     score     INTEGER NOT NULL CHECK (score >= 0),
     accuracy  REAL    NOT NULL CHECK (accuracy BETWEEN 0 AND 1),
     max_combo INTEGER NOT NULL CHECK (max_combo >= 0),
+    -- detail de la partie (ajoute en version 3, vide pour les parties plus anciennes)
+    hits      INTEGER CHECK (hits IS NULL OR hits >= 0),        -- notes touchees
+    perfect   INTEGER CHECK (perfect IS NULL OR perfect >= 0),  -- dont parfaites
+    miss      INTEGER CHECK (miss IS NULL OR miss >= 0),        -- notes ratees
     played_at TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
     mode      TEXT    NOT NULL CHECK (mode IN ('solo', 'multi'))
 );

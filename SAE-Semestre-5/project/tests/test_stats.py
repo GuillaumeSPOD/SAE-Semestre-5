@@ -283,9 +283,16 @@ class StatsSceneTest(unittest.TestCase):
     def test_tabs(self) -> None:
         self.assertEqual(self.scene.tab, 0)      # on arrive sur le Resume
         self.scene.switch_tab(1)
-        self.assertEqual(self.scene.tab, 1)
-        self.scene.switch_tab(2)                 # on reboucle
+        self.assertEqual(self.scene.tab, 1)      # Progression
+        self.scene.switch_tab(3)                 # on reboucle
         self.assertEqual(self.scene.tab, 0)
+
+    def test_progress_tab_data(self) -> None:
+        progress = self.scene.progress
+        self.assertEqual(len(progress["calendar"]), 12)
+        self.assertEqual(progress["days_played"], 1)            # toutes jouees aujourd'hui
+        self.assertIsNotNone(progress["moment"])
+        self.assertEqual(sum(progress["grades"].values()), 4)   # 4 parties en tout
         self.scene.on_enter()
         self.assertEqual(self.scene.tab, 0)
 
@@ -301,6 +308,91 @@ class StatsSceneTest(unittest.TestCase):
         with mock.patch("utils.stats.group_by_song", return_value=[self.scene.songs[0]]):
             self.scene.on_enter()
         self.assertEqual(self.scene.expanded_song, 0)
+
+
+class DetailedStatsTest(unittest.TestCase):
+    """Totaux de notes, full combos et artistes (repo.player_stats)."""
+
+    def test_totals_use_only_games_with_details(self) -> None:
+        conn = db.connect(":memory:")
+        self.addCleanup(conn.close)
+        song = repo.add_song(conn, "a" * 64, "Alpha", "a.wav", 60000, artist="Artiste A")
+        repo.add_song(conn, "b" * 64, "Bravo", "b.wav", 60000, artist="Artiste B")
+        level = add_level(conn, song, 40)
+        repo.add_score(conn, level, 100, 0.5, 3)                                  # ancienne partie
+        repo.add_score(conn, level, 900, 1.0, 50, hits=50, perfect=30, miss=0)    # full combo
+        repo.add_score(conn, level, 500, 0.8, 20, hits=40, perfect=10, miss=10)
+        result = repo.player_stats(conn)
+        self.assertEqual(result["games"], 3)
+        self.assertEqual(result["detailed_games"], 2)
+        self.assertEqual(result["total_hits"], 90)
+        self.assertEqual(result["total_perfect"], 40)
+        self.assertEqual(result["total_miss"], 10)
+        self.assertEqual(result["full_combos"], 1)
+        self.assertEqual(result["artists"], 2)
+        self.assertEqual(result["favorite_artist"], "Artiste A")
+        self.assertEqual(result["favorite_artist_games"], 3)
+
+    def test_no_games(self) -> None:
+        conn = db.connect(":memory:")
+        self.addCleanup(conn.close)
+        result = repo.player_stats(conn)
+        self.assertEqual((result["detailed_games"], result["total_hits"], result["full_combos"]),
+                         (0, 0, 0))
+        self.assertIsNone(result["favorite_artist"])
+
+
+class ProgressCalculationsTest(unittest.TestCase):
+    TODAY = date(2026, 12, 9)   # un mercredi
+
+    @staticmethod
+    def at(day, hour=12):
+        return f"2026-12-{day:02d}T{hour:02d}:00:00Z"
+
+    def test_games_per_day(self) -> None:
+        counts = stats.games_per_day([self.at(8), self.at(8), self.at(9)])
+        self.assertEqual(counts, {date(2026, 12, 8): 2, date(2026, 12, 9): 1})
+
+    def test_calendar_weeks(self) -> None:
+        columns = stats.calendar_weeks({date(2026, 12, 8): 2}, weeks=3, today=self.TODAY)
+        self.assertEqual(len(columns), 3)
+        self.assertTrue(all(len(column) == 7 for column in columns))
+        self.assertEqual(columns[0][0][0], date(2026, 11, 23))      # lundi, 3 semaines avant
+        last = columns[-1]
+        self.assertEqual(last[1], (date(2026, 12, 8), 2))           # mardi : 2 parties
+        self.assertEqual(last[2], (date(2026, 12, 9), 0))           # aujourd'hui
+        self.assertIsNone(last[3])                                  # jeudi : pas encore arrive
+
+    def test_progression(self) -> None:
+        history = [{"accuracy": acc, "score": acc * 1000} for acc in (0.5, 0.6, 0.7, 0.8, 0.9, 1.0)]
+        result = stats.progression(history, sample=2)
+        self.assertEqual(result["sample"], 2)
+        self.assertAlmostEqual(result["first_accuracy"], 0.55)
+        self.assertAlmostEqual(result["last_accuracy"], 0.95)
+        self.assertAlmostEqual(result["last_score"], 950)
+        self.assertIsNone(stats.progression(history[:3]))           # pas assez de parties
+
+    def test_favorite_moment(self) -> None:
+        # Les heures sont en heure locale : on part d'heures locales pour construire l'UTC.
+        from datetime import datetime, timezone
+
+        def local(hour):
+            moment = datetime(2026, 12, 9, hour).astimezone().astimezone(timezone.utc)
+            return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+        name, share = stats.favorite_moment([local(20), local(21), local(9)])
+        self.assertEqual(name, "le soir")
+        self.assertAlmostEqual(share, 2 / 3)
+        self.assertEqual(stats.favorite_moment([local(2)])[0], "la nuit")
+        self.assertIsNone(stats.favorite_moment([]))
+
+    def test_grade_counts(self) -> None:
+        counts = stats.grade_counts([{"accuracy": a} for a in (1.0, 0.96, 0.9, 0.3)])
+        self.assertEqual(counts, {"S": 2, "A": 1, "B": 0, "C": 0, "D": 1})
+
+    def test_perfect_rate(self) -> None:
+        self.assertAlmostEqual(stats.perfect_rate(25, 100), 0.25)
+        self.assertIsNone(stats.perfect_rate(0, 0))
 
 
 if __name__ == "__main__":

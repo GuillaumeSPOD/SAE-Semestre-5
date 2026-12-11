@@ -17,10 +17,13 @@ HAS_PYGAME = importlib.util.find_spec("pygame") is not None
 class FakeScore:
     """Imite gameplay.scoring.Score avec des valeurs choisies."""
 
-    def __init__(self, value, accuracy=0.9, max_combo=10):
+    def __init__(self, value, accuracy=0.9, max_combo=10, hits=9, perfect=4, miss=1):
         self._value = value
         self._accuracy = accuracy
         self.max_combo = max_combo
+        self.hits = hits
+        self.perfect = perfect
+        self.miss = miss
 
     def value(self):
         return self._value
@@ -56,6 +59,7 @@ class SaveSoloScoreTest(unittest.TestCase):
         self.assertEqual(saved[0]["accuracy"], 0.75)
         self.assertEqual(saved[0]["max_combo"], 12)
         self.assertEqual(saved[0]["mode"], "solo")
+        self.assertEqual((saved[0]["hits"], saved[0]["perfect"], saved[0]["miss"]), (9, 4, 1))
 
     def test_better_score_is_a_record(self) -> None:
         first = save_solo_score(self.conn, self.level_id, FakeScore(500))

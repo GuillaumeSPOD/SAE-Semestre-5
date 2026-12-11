@@ -26,7 +26,10 @@ def save_solo_score(connection, level_id, score, limit=BEST_SCORES_SHOWN):
 
     value = score.value()
     score_id = repo.add_score(
-        connection, level_id, value, score.accuracy(), score.max_combo, mode="solo"
+        connection, level_id, value, score.accuracy(), score.max_combo, mode="solo",
+        hits=getattr(score, "hits", None),
+        perfect=getattr(score, "perfect", None),
+        miss=getattr(score, "miss", None),
     )
     return {
         "score_id": score_id,
