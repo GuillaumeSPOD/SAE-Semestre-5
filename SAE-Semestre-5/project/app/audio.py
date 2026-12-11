@@ -18,8 +18,12 @@ def ready():
 
 
 def set_volume(value):
+    global MENU_VOLUME
+    MENU_VOLUME = value
     if ready():
         pygame.mixer.music.set_volume(value)
+        if MENU is not None:
+            MENU.set_volume(value)
 
 
 def stop():
@@ -68,3 +72,29 @@ def play_sfx(name, loops=0):
 def stop_sfx(name):
     if name in SFX:
         SFX[name].stop()
+
+
+MENU = None
+MENU_VOLUME = 0.7
+
+
+
+
+
+def play_menu():
+    global MENU
+    if not ready():
+        return
+    try:
+        if MENU is None:
+            MENU = pygame.mixer.Sound(str(SFX_DIR / "menu.wav"))
+        MENU.set_volume(MENU_VOLUME)
+        if MENU.get_num_channels() == 0:
+            MENU.play(loops=-1, fade_ms=500)
+    except (pygame.error, FileNotFoundError) as error:
+        print("[AUDIO] Musique de menu impossible :", error)
+
+
+def stop_menu():
+    if MENU is not None:
+        MENU.stop()

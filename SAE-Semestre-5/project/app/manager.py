@@ -33,6 +33,7 @@ class SceneManager:
         self.current = self.scenes[name]
         self.current_name = name
         self.current.on_enter()
+        audio.play_menu()
 
     def go(self, name, kind=None):
         if self.transition is not None:
@@ -40,6 +41,10 @@ class SceneManager:
             return
         if name == self.current_name:
             return
+        if name in ("gameplay", "results"):
+            audio.stop_menu()
+        else:
+            audio.play_menu()
         if name == "results":
             audio.play_sfx("results", loops=-1)
         else:
