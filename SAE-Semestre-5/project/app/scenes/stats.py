@@ -13,6 +13,7 @@ import pygame
 
 from app.scene import Scene
 from app.ui import theme
+from app.ui.widgets import back_button
 from app.ui.theme import WIDTH, HEIGHT
 from utils.mathutil import clamp, lerp
 
@@ -53,6 +54,7 @@ class StatsScene(Scene):
 
     def __init__(self, manager):
         super().__init__(manager)
+        self.b_back = back_button()
         self.tab = 0
         self.stats = None
         self.summary = {}            # statistiques calculees en Python (series, records...)
@@ -220,6 +222,10 @@ class StatsScene(Scene):
     # ================================================================ evenements
 
     def handle_event(self, event):
+        if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1 \
+                and self.b_back.hit(event.pos):
+            self.manager.go("main_menu")
+            return
         if event.type == pygame.KEYDOWN:
             if event.key == pygame.K_ESCAPE:
                 self.manager.go("main_menu")
@@ -256,6 +262,7 @@ class StatsScene(Scene):
                     break
 
     def update(self, dt):
+        self.b_back.update(dt)
         self.scroll = lerp(self.scroll, self.scroll_target, min(1.0, dt * 14.0))
 
     # ================================================================ rendu
@@ -274,6 +281,7 @@ class StatsScene(Scene):
             theme.draw_text(surface, self.message, 18, theme.INVALID,
                             pos=(WIDTH // 2, HEIGHT - 50))
         theme.draw_text(surface, hint, 17, theme.TEXT_DIM, pos=(WIDTH // 2, HEIGHT - 25))
+        self.b_back.draw(surface)
 
     def draw_tabs(self, surface):
         mouse = pygame.mouse.get_pos()

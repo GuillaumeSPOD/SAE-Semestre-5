@@ -36,6 +36,17 @@ class Button:
         self.arrow = arrow
         self.glow = 0.0
         self.enabled = True
+        self._font_size = None   # taille du texte, calculee au premier affichage
+
+    def font_size(self):
+        """Taille du texte : 26, ou moins si le texte est trop long pour le bouton."""
+        if self._font_size is None:
+            margin = 70 if self.arrow else 32   # place pour la fleche et les bords
+            size = 26
+            while size > 14 and theme.get_font(size).size(self.label)[0] > self.rect.w - margin:
+                size -= 1
+            self._font_size = size
+        return self._font_size
 
     def update(self, dt, selected=False):
         hovered = self.enabled and self.rect.collidepoint(pygame.mouse.get_pos())
@@ -55,7 +66,7 @@ class Button:
             text_color = theme.mix(theme.TEXT_DIM, theme.TEXT, 0.5 + 0.5 * g)
         else:
             text_color = (150, 140, 170)
-        theme.draw_text(surface, self.label, 26, text_color,
+        theme.draw_text(surface, self.label, self.font_size(), text_color,
                         anchor="center", pos=rect.center)
         if self.arrow:
             t = pygame.time.get_ticks() / 1000.0
@@ -118,3 +129,8 @@ class Slider:
         surface.blit(glow, (cx - glow.get_width() // 2, cy - glow.get_height() // 2))
         pygame.draw.circle(surface, self.color, (cx, cy), knob_r)
         pygame.draw.circle(surface, theme.TEXT, (cx, cy), knob_r - 3)
+
+
+def back_button(label="Retour"):
+    """Bouton retour, au meme endroit sur tous les ecrans : en haut a gauche."""
+    return Button(label, 95, 18, width=150, height=42)
