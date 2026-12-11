@@ -9,6 +9,7 @@ from datetime import date
 from types import SimpleNamespace
 from unittest import mock
 
+from config import GENERATOR_VERSION
 from data import db, repo
 from utils import stats
 
@@ -19,7 +20,7 @@ def add_song(connection, letter, title, duration_ms):
     return repo.add_song(connection, letter * 64, title, f"{letter}.wav", duration_ms)
 
 
-def add_level(connection, song_id, difficulty, generator_version=1):
+def add_level(connection, song_id, difficulty, generator_version=GENERATOR_VERSION):
     return repo.add_level(connection, song_id, {
         "version": 1, "generator_version": generator_version,
         "difficulty": difficulty, "notes": [[100, 0, 0]],
