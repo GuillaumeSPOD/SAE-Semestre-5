@@ -32,7 +32,7 @@ class SongSelectScene(Scene):
         self.message = ""
         self.generate_button = Button(
             "Generer depuis un WAV",
-            WIDTH - 145,
+            WIDTH - 155,
             HEIGHT - 58,
             width=260,
             height=44,
