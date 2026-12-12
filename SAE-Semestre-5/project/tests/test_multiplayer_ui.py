@@ -68,27 +68,30 @@ class MultiplayerSetupInputTests(unittest.TestCase):
 
         self.assertEqual(self.state.mp_name, "Alice")
 
-    def test_server_address_can_be_entered_with_keyboard(self):
-        host_field = self.scene.rects[1]
+    def test_setup_only_has_name_and_room_code_fields(self):
+        self.assertEqual(len(self.scene.rects), 2)
+
+    def test_room_code_can_be_entered_with_keyboard(self):
+        code_field = self.scene.rects[1]
         self.scene.handle_event(
             pygame.event.Event(
                 pygame.MOUSEBUTTONDOWN,
                 button=1,
-                pos=(host_field.x + 16, host_field.centery),
+                pos=(code_field.x + 16, code_field.centery),
             )
         )
         self.scene.handle_event(
             pygame.event.Event(
                 pygame.MOUSEBUTTONUP,
                 button=1,
-                pos=(host_field.x + 16, host_field.centery),
+                pos=(code_field.x + 16, code_field.centery),
             )
         )
         self.scene.handle_event(
-            pygame.event.Event(pygame.TEXTINPUT, text="203.0.113.42")
+            pygame.event.Event(pygame.TEXTINPUT, text="abcz23")
         )
 
-        self.assertEqual(self.state.mp_host, "203.0.113.42")
+        self.assertEqual(self.state.mp_room_code, "ABCZ23")
 
 
 if __name__ == "__main__":

@@ -34,6 +34,8 @@ services:
     image: prom/blackbox-exporter:latest
     command:
       - --config.file=/etc/blackbox/blackbox.yml
+    ports:
+      - "127.0.0.1:9115:9115"
     volumes:
       - ./prometheus/blackbox.yml:/etc/blackbox/blackbox.yml:ro
     networks: [monitoring]

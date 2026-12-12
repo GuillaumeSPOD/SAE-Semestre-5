@@ -104,7 +104,7 @@
       "fieldConfig": {"defaults": {"unit": "cores"}, "overrides": []},
       "targets": [
         {
-          "expr": "sum by (name) (rate(container_cpu_usage_seconds_total{name!=\"\"}[5m]))",
+          "expr": "sum by (name) (rate(container_cpu_usage_seconds_total{image!=\"\"}[5m]))",
           "legendFormat": "{{name}}",
           "refId": "A"
         }
@@ -119,8 +119,22 @@
       "fieldConfig": {"defaults": {"unit": "bytes"}, "overrides": []},
       "targets": [
         {
-          "expr": "sum by (name) (container_memory_working_set_bytes{name!=\"\"})",
+          "expr": "sum by (name) (container_memory_working_set_bytes{image!=\"\"})",
           "legendFormat": "{{name}}",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 13,
+      "title": "Etat de collecte cAdvisor",
+      "type": "stat",
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 5, "w": 6, "x": 0, "y": 42},
+      "targets": [
+        {
+          "expr": "up{job=\"vm1-cadvisor\"}",
+          "legendFormat": "cAdvisor VM1",
           "refId": "A"
         }
       ]
