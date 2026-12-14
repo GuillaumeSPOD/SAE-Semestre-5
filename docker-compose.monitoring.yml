@@ -15,6 +15,10 @@ services:
     networks: [monitoring]
     depends_on: [prometheus]
     restart: unless-stopped
+    logging:
+      driver: journald
+      options:
+        tag: "beatforge-{{.Name}}"
 
   prometheus:
     image: prom/prometheus:latest
@@ -29,6 +33,10 @@ services:
       - --storage.tsdb.path=/prometheus
     networks: [monitoring]
     restart: unless-stopped
+    logging:
+      driver: journald
+      options:
+        tag: "beatforge-{{.Name}}"
 
   blackbox:
     image: prom/blackbox-exporter:latest
@@ -40,6 +48,10 @@ services:
       - ./prometheus/blackbox.yml:/etc/blackbox/blackbox.yml:ro
     networks: [monitoring]
     restart: unless-stopped
+    logging:
+      driver: journald
+      options:
+        tag: "beatforge-{{.Name}}"
 
   smokeping:
     image: lscr.io/linuxserver/smokeping:latest
@@ -54,6 +66,10 @@ services:
       - NET_RAW
     networks: [monitoring]
     restart: unless-stopped
+    logging:
+      driver: journald
+      options:
+        tag: "beatforge-{{.Name}}"
 
 networks:
   monitoring:

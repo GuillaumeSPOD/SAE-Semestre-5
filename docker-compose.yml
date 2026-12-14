@@ -25,6 +25,23 @@ services:
       - ./SAE-Semestre-5/project/songs:/data/songs:ro
     networks: [frontnet]
     restart: unless-stopped
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - >-
+          import socket, urllib.request;
+          urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3).read();
+          socket.create_connection(('127.0.0.1', 50000), timeout=3).close()
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+    logging:
+      driver: journald
+      options:
+        tag: "beatforge-{{.Name}}"
 
   node-exporter:
     image: prom/node-exporter:latest
@@ -41,6 +58,10 @@ services:
       - "10.1.136.50:9100:9100/tcp"
     networks: [frontnet]
     restart: unless-stopped
+    logging:
+      driver: journald
+      options:
+        tag: "beatforge-{{.Name}}"
 
   cadvisor:
     image: gcr.io/cadvisor/cadvisor:v0.49.1
@@ -56,6 +77,10 @@ services:
       - /dev/disk:/dev/disk:ro
     networks: [frontnet]
     restart: unless-stopped
+    logging:
+      driver: journald
+      options:
+        tag: "beatforge-{{.Name}}"
 
 networks:
   frontnet:

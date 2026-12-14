@@ -1,0 +1,11 @@
+[Unit]
+Description=Periodically check BeatForge game server health
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=30s
+Persistent=true
+Unit=beatforge-watchdog.service
+
+[Install]
+WantedBy=timers.target

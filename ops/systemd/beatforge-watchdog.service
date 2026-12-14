@@ -1,0 +1,8 @@
+[Unit]
+Description=Check and recover the BeatForge game server container
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/beatforge-watchdog
