@@ -60,6 +60,59 @@ _METRIC_DESCRIPTIONS = {
     ),
 }
 
+_ROOM_METRIC_DESCRIPTIONS = {
+    "beatforge_room_players_connected": (
+        "Number of players currently connected in this room.",
+        "gauge",
+        "players_connected",
+    ),
+    "beatforge_room_players_ready": (
+        "Number of players ready in this room.",
+        "gauge",
+        "players_ready",
+    ),
+    "beatforge_room_game_started": (
+        "Whether a game is currently started in this room.",
+        "gauge",
+        "game_started",
+    ),
+    "beatforge_room_games_started_total": (
+        "Number of games started in this room.",
+        "counter",
+        "games_started_total",
+    ),
+    "beatforge_room_score_updates_total": (
+        "Number of live score updates received in this room.",
+        "counter",
+        "score_updates_total",
+    ),
+    "beatforge_room_scored_players": (
+        "Number of players with a score in this room.",
+        "gauge",
+        "scored_players",
+    ),
+    "beatforge_room_score_average": (
+        "Average latest score in this room.",
+        "gauge",
+        "score_average",
+    ),
+    "beatforge_room_score_max": (
+        "Highest latest score in this room.",
+        "gauge",
+        "score_max",
+    ),
+    "beatforge_room_accuracy_average": (
+        "Average latest accuracy in this room.",
+        "gauge",
+        "accuracy_average",
+    ),
+    "beatforge_room_max_combo": (
+        "Highest latest combo in this room.",
+        "gauge",
+        "max_combo",
+    ),
+}
+
 
 def _integer_setting(name: str, default: int) -> int:
     value = os.environ.get(name)
@@ -212,7 +265,32 @@ def render_prometheus_metrics(game_host: GameRoomManager) -> bytes:
             f"# TYPE {metric} {metric_type}",
             f"{metric} {snapshot.get(snapshot_key, 1)}",
         ))
+
+    rooms = getattr(game_host, "_rooms", None)
+    if rooms is None:
+        rooms = [game_host]
+    for room in rooms:
+        room_id = getattr(room, "room_id", "room-1")
+        room_name = getattr(room, "room_name", "BeatForge")
+        room_snapshot = room.metrics_snapshot()
+        for metric, (description, metric_type, snapshot_key) in (
+            _ROOM_METRIC_DESCRIPTIONS.items()
+        ):
+            lines.extend((
+                f"# HELP {metric} {description}",
+                f"# TYPE {metric} {metric_type}",
+                (
+                    f'{metric}{{room_id="{_prometheus_label(room_id)}",'
+                    f'room_name="{_prometheus_label(room_name)}"}} '
+                    f"{room_snapshot.get(snapshot_key, 1)}"
+                ),
+            ))
     return ("\n".join(lines) + "\n").encode("utf-8")
+
+
+def _prometheus_label(value: object) -> str:
+    text = str(value)
+    return text.replace("\\", "\\\\").replace("\n", "\\n").replace('"', '\\"')
 
 
 async def _handle_metrics_connection(

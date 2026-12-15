@@ -102,6 +102,11 @@ class PrometheusMetricsTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("beatforge_score_max 600", body)
         self.assertIn("beatforge_accuracy_average 0.9", body)
         self.assertIn("beatforge_max_combo 6", body)
+        self.assertIn(
+            'beatforge_room_score_average{room_id="room-1",'
+            'room_name="BeatForge"} 500.0',
+            body,
+        )
 
     async def test_health_endpoint_and_unknown_path(self):
         self.assertIn("200 OK", await fetch_metrics(self.metrics_port, "/health"))

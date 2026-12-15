@@ -11,7 +11,7 @@
   "panels": [
     {
       "id": 1,
-      "title": "Joueurs connectes",
+      "title": "Joueurs connectes — tous les salons",
       "type": "stat",
       "datasource": {"type": "prometheus", "uid": "prometheus"},
       "gridPos": {"h": 5, "w": 6, "x": 0, "y": 0},
@@ -19,7 +19,7 @@
     },
     {
       "id": 2,
-      "title": "Joueurs prets",
+      "title": "Joueurs prets — tous les salons",
       "type": "stat",
       "datasource": {"type": "prometheus", "uid": "prometheus"},
       "gridPos": {"h": 5, "w": 6, "x": 6, "y": 0},
@@ -27,7 +27,7 @@
     },
     {
       "id": 3,
-      "title": "Etat de la partie",
+      "title": "Parties en cours — tous les salons",
       "type": "stat",
       "datasource": {"type": "prometheus", "uid": "prometheus"},
       "gridPos": {"h": 5, "w": 6, "x": 12, "y": 0},
@@ -35,7 +35,7 @@
     },
     {
       "id": 4,
-      "title": "Score moyen courant",
+      "title": "Score moyen courant — tous les salons",
       "type": "stat",
       "datasource": {"type": "prometheus", "uid": "prometheus"},
       "gridPos": {"h": 5, "w": 6, "x": 18, "y": 0},
@@ -43,30 +43,30 @@
     },
     {
       "id": 5,
-      "title": "Scores moyens par joueur",
+      "title": "Score moyen par salon",
       "type": "timeseries",
       "datasource": {"type": "prometheus", "uid": "prometheus"},
       "gridPos": {"h": 8, "w": 12, "x": 0, "y": 5},
-      "targets": [{"expr": "beatforge_score_average", "refId": "A"}]
+      "targets": [{"expr": "beatforge_room_score_average", "legendFormat": "Salon {{room_id}}", "refId": "A"}]
     },
     {
       "id": 6,
-      "title": "Precision moyenne (%)",
+      "title": "Precision moyenne par salon (%)",
       "type": "timeseries",
       "datasource": {"type": "prometheus", "uid": "prometheus"},
       "gridPos": {"h": 8, "w": 12, "x": 12, "y": 5},
       "fieldConfig": {"defaults": {"unit": "percentunit"}, "overrides": []},
-      "targets": [{"expr": "beatforge_accuracy_average", "refId": "A"}]
+      "targets": [{"expr": "beatforge_room_accuracy_average", "legendFormat": "Salon {{room_id}}", "refId": "A"}]
     },
     {
       "id": 7,
-      "title": "Activite de la partie",
+      "title": "Activite et meilleur score par salon",
       "type": "timeseries",
       "datasource": {"type": "prometheus", "uid": "prometheus"},
       "gridPos": {"h": 8, "w": 12, "x": 0, "y": 13},
       "targets": [
-        {"expr": "rate(beatforge_score_updates_total[1m])", "legendFormat": "Mises a jour de score/s", "refId": "A"},
-        {"expr": "beatforge_score_max", "legendFormat": "Meilleur score courant", "refId": "B"}
+        {"expr": "rate(beatforge_room_score_updates_total[1m])", "legendFormat": "Mises a jour/s — salon {{room_id}}", "refId": "A"},
+        {"expr": "beatforge_room_score_max", "legendFormat": "Meilleur score — salon {{room_id}}", "refId": "B"}
       ]
     },
     {
@@ -135,6 +135,34 @@
         {
           "expr": "up{job=\"vm1-cadvisor\"} or vector(0)",
           "legendFormat": "cAdvisor VM1",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 14,
+      "title": "Joueurs connectes par salon",
+      "type": "timeseries",
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 48},
+      "targets": [
+        {
+          "expr": "beatforge_room_players_connected",
+          "legendFormat": "Salon {{room_id}}",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 15,
+      "title": "Joueurs prets par salon",
+      "type": "timeseries",
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 48},
+      "targets": [
+        {
+          "expr": "beatforge_room_players_ready",
+          "legendFormat": "Salon {{room_id}}",
           "refId": "A"
         }
       ]
