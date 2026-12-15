@@ -589,6 +589,7 @@ class GameplayScene(Scene):
             score.miss += 1
             score.combo = 0
             self.fx.miss(note["lane"])
+            self.trigger_audio_mistake()
         self.show_judgement(text)
 
     def handle_lane_release(self, lane):
