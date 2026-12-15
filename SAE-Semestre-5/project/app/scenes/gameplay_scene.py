@@ -163,6 +163,7 @@ class GameplayScene(Scene):
             note["missed"] = True
             self.score.miss += 2 if note["long"] else 1
         self.score.combo = 0
+        self.trigger_audio_mistake()
         self.show_judgement(text)
         self.fx.miss(note["lane"] if note is not None else None)
 
